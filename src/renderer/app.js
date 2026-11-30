@@ -1009,6 +1009,7 @@ function renderSuggest() {
       </div>
     </div>
     ${matchHtml(s)}
+    ${soldHtml(s)}
     <details class="extras comps">
       <summary>Compared listings</summary>
       <div class="list">${s.comps
@@ -1082,6 +1083,51 @@ function bindMatch(box, s) {
   $$('#mAp button', box).forEach((b) => (b.onclick = () => ((MATCH.afterpay = b.dataset.v), renderSuggest())));
   $$('.match [data-url]', box).forEach((a) => (a.onclick = (e) => (e.preventDefault(), api.openExternal(a.dataset.url))));
   $('#mGo', box)?.addEventListener('click', () => runMatch(s));
+  $('#sGo', box)?.addEventListener('click', () => runSold(s));
+}
+
+/* latest sold (free) */
+// Recently closed Trade Me listings of this product that actually sold (Buy Now sold out, or an auction
+// that met its reserve). Shows the newest sale, with the rest in a list. Runs only when asked.
+const agoText = (ms) => {
+  const days = Math.floor((Date.now() - ms) / 86400000);
+  return days < 1 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`;
+};
+function soldHtml(s) {
+  const sd = F.sold?.key === s.key ? F.sold : null;
+  const button = `<button class="btn small" id="sGo" ${sd?.loading ? 'disabled' : ''}>${sd?.loading ? 'Checking Trade Me…' : sd?.sold ? '↻ Check latest sold again' : '🧾 Check latest sold'}</button>`;
+  let body = '';
+  if (!sd) body = '<p class="hint" style="margin:6px 0 0">Free, checks recently closed listings on Trade Me.</p>';
+  else if (sd.loading) body = `<p class="hint">Looking through recently closed listings…</p>`;
+  else if (sd.error) body = `<p class="hint" style="color:var(--red)">${esc(sd.error)}</p>`;
+  else if (!sd.sold.length) body = `<p class="hint">No recent sales found among ${sd.checked} closed listings.</p>`;
+  else {
+    const [best, ...rest] = sd.sold;
+    body = `<div class="match-best">
+        ${best.picture ? `<img src="${esc(best.picture)}" alt=""/>` : ''}
+        <div><span>Last sold · ${agoText(best.soldAt)} · ${best.auction ? 'auction' : 'Buy Now'}</span><b>${dollars(best.price)}</b><small>${esc(best.title)}</small></div>
+        <div class="match-acts"><button class="btn small primary" data-use="${best.price}">Use ${dollars(best.price)}</button><a href="#" data-url="${esc(best.url)}">Open</a></div>
+      </div>
+      ${rest.length ? `<details class="extras comps"><summary>${rest.length} other recent sale${rest.length > 1 ? 's' : ''}</summary><div class="list">${rest.map((c) => `<a href="#" class="comp" data-url="${esc(c.url)}">${c.picture ? `<img src="${esc(c.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}<span class="comp-title">${esc(c.title)} <i class="pay-tag">${agoText(c.soldAt)}${c.auction ? ' · auction' : ''}</i></span><b>${dollars(c.price)}</b></a>`).join('')}</div></details>` : ''}`;
+  }
+  return `<div class="match">
+    <div class="match-opts">${button}</div>
+    ${body}
+  </div>`;
+}
+async function runSold(s) {
+  const form = F;
+  F.sold = { key: s.key, loading: true };
+  renderSuggest();
+  try {
+    const r = await api.priceSold({ sku: String(F.sku || '').trim().toUpperCase(), name: compWords(F.title) || F.name, brand: brandName(), isNew: F.condition === 'new' });
+    if (F !== form) return;
+    F.sold = { key: s.key, ...r };
+  } catch (err) {
+    if (F !== form) return;
+    F.sold = { key: s.key, error: err.message };
+  }
+  renderSuggest();
 }
 async function runMatch(s) {
   const form = F;
@@ -2805,7 +2851,7 @@ function liveMenu(btn, item) {
   m.className = 'row-menu';
   m.style.top = `${r.bottom + 4}px`;
   m.style.right = `${window.innerWidth - r.right}px`;
-  m.innerHTML = '<button data-a="edit">Edit listing</button><button data-a="copy">Copy to new listing</button><button data-a="photos">Edit photos</button><button data-a="ai">✨ AI hero photo</button><button data-a="open">Open on Trade Me</button><button data-a="withdraw" class="danger">Withdraw…</button>';
+  m.innerHTML = '<button data-a="edit">Edit listing</button><button data-a="copy">Sell similar</button><button data-a="photos">Edit photos</button><button data-a="ai">✨ AI hero photo</button><button data-a="open">Open on Trade Me</button><button data-a="withdraw" class="danger">Withdraw…</button>';
   document.body.append(m);
   const close = () => (m.remove(), document.removeEventListener('click', close));
   setTimeout(() => document.addEventListener('click', close));
@@ -3321,9 +3367,31 @@ const FB_MAX = 500; // Trade Me's limit on feedback text (see src/feedback.js)
 const soldMenuItems = (i) => [
   i.purchaseId && !i.pickup && !i.parcels?.length && !i.booked && ['courier', 'Book courier'],
   i.purchaseId && !i.feedbackLeft && ['fb', 'Leave feedback'],
+  i.listingId && ['similar', 'Sell similar'],
+  relistable(i) && ['relist', 'Relist'],
 ].filter(Boolean);
+// Relist shows on the sale that took a listing's last item (the listing is no longer live), unless
+// that listing was already relisted from Tagline.
+function relistable(i) {
+  if (!i.soldOut || !i.listingId) return false;
+  const newest = (SOLD.items || []).find((x) => x.listingId === i.listingId); // SOLD.items is newest first
+  if (newest && newest.purchaseId !== i.purchaseId) return false;
+  return !(S.history || []).some((h) => h.action === 'relisted' && String(h.oldListingId) === String(i.listingId));
+}
+async function relistSale(sale) {
+  if (!(await ask({ title: `Relist "${sale.title}"?`, body: 'Trade Me relists it as a new listing with the same details, and listing fees apply as usual.', ok: 'Relist' }))) return;
+  try {
+    const [r] = await api.relistRun({ accountId: sale.accountId, ids: [sale.listingId], meta: { [sale.listingId]: { title: sale.title, price: sale.subtotal / (sale.qty || 1), picture: sale.picture } } });
+    if (!r?.ok) throw new Error(r?.error || 'Relist failed');
+    S = await api.getSettings();
+    toast(`Relisted as #${r.newId}`);
+    dataChanged('live', 'relist', 'sold');
+  } catch (e) {
+    toast(e.message);
+  }
+}
 function soldAction(i) {
-  return soldMenuItems(i).length ? `<button class="dots-btn" data-smenu="${i.purchaseId}" title="More">⋯</button>` : '<span></span>';
+  return soldMenuItems(i).length ? `<button class="dots-btn" data-smenu="${i.purchaseId || i.listingId}" title="More">⋯</button>` : '<span></span>';
 }
 // Same popover as Live's ⋯ menu.
 function soldMenu(btn, sale) {
@@ -3340,6 +3408,9 @@ function soldMenu(btn, sale) {
   setTimeout(() => document.addEventListener('click', close));
   m.querySelector('[data-a=courier]')?.addEventListener('click', () => (close(), bookCourier(sale)));
   m.querySelector('[data-a=fb]')?.addEventListener('click', () => (close(), leaveFeedback(sale)));
+  // Same import as Live's "Sell similar": fills New listing with this listing's details.
+  m.querySelector('[data-a=relist]')?.addEventListener('click', () => (close(), relistSale(sale)));
+  m.querySelector('[data-a=similar]')?.addEventListener('click', () => (close(), importListing(String(sale.listingId), sale.accountId).catch((e) => toast(e.message))));
 }
 // Shipping column: NZ Post's latest update (click for full tracking), or where the parcel is up to without one.
 function shipCell(i) {
@@ -3471,14 +3542,15 @@ function renderSold() {
               !items.length
                 ? `<div class="empty">No sales in the last ${SOLD.days} days.</div>`
                 : `<div class="rl-table sold-table ${showAcc ? 'with-acc' : ''}">
-                    <div class="sold-row rl-head"><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Sold</span><span>Paid via</span><span>Total</span><span>Fees</span><span>Payout</span><span>Shipping</span><span></span></div>
+                    <div class="sold-row rl-head"><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Sold</span><span>Qty</span><span>Paid via</span><span>Total</span><span>Fees</span><span>Payout</span><span>Shipping</span><span></span></div>
                     ${items
                       .map(
                         (i) => `<div class="sold-row">
                           ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">${i.qty > 1 ? `${i.qty} × ` : ''}to ${esc(i.buyer || 'buyer')}${i.status ? ' · ' + esc(i.status) : ''}</a></span>
+                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">to ${esc(i.buyer || 'buyer')}${i.status ? ' · ' + esc(i.status) : ''}</a>${relistable(i) ? '<i class="pay-tag sold-out" title="This sale took the last one: the listing has ended. Relist it from ⋯">Sold out</i>' : ''}</span>
                           ${showAcc ? `<span class="rl-muted">${esc(i.nickname)}</span>` : ''}
                           <span class="rl-muted">${i.soldDate ? when(i.soldDate) : ''}</span>
+                          <span class="rl-num">${i.qty || 1}</span>
                           <span>${i.method ? `<i class="pay-tag p${i.method}">${PAY_NAME[i.method] || 'Other'}</i>` : `<i class="pay-tag">${i.pending ? 'Pending' : 'Unpaid'}</i>`}</span>
                           <span class="rl-num">${dollars(i.total)}</span>
                           <span class="rl-muted" title="${esc([i.processing && `${PAY_NAME[i.method] || 'Payment'} fee ${money(i.processing)}`, i.success && `success fee ${money(i.success)}`, i.courier && `courier ${money(i.courier)}`].filter(Boolean).join(' + '))}">${i.processing + i.success + i.courier ? '−' + money(i.processing + i.success + i.courier) : '—'}</span>
@@ -3500,7 +3572,7 @@ function renderSold() {
             }`
     }`;
 
-  const saleBy = (pid) => (SOLD.items || []).find((i) => String(i.purchaseId) === pid);
+  const saleBy = (pid) => (SOLD.items || []).find((i) => String(i.purchaseId || i.listingId) === pid);
   $$('[data-smenu]').forEach((b) => (b.onclick = (e) => (e.stopPropagation(), soldMenu(b, saleBy(b.dataset.smenu)))));
   $$('[data-track]').forEach((b) => (b.onclick = () => showTracking(saleBy(b.dataset.track))));
   bindSearch('soldQ', (v) => (SOLD.q = v), renderSold);

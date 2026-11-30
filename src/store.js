@@ -250,8 +250,11 @@ const consumer = (env) => {
 
 function addAccount(acc) {
   const s = load();
-  const accounts = s.accounts.filter((a) => !(a.env === acc.env && a.memberId === acc.memberId));
-  accounts.push({ ...acc, secret: enc(acc.secret) });
+  const old = s.accounts.find((a) => a.env === acc.env && a.memberId === acc.memberId);
+  const accounts = s.accounts.filter((a) => a !== old);
+  // addedAt: Discord and desktop alerts skip sales/questions from before the account was added
+  // (signing in again keeps the first date).
+  accounts.push({ ...acc, secret: enc(acc.secret), addedAt: old?.addedAt || new Date().toISOString() });
   save({ ...s, accounts, defaultAccountId: s.defaultAccountId || acc.id });
 }
 

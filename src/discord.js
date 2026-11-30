@@ -93,18 +93,31 @@ async function test(url) {
 // since the window refreshes from it too; Discord and desktop notifications only send for kinds that
 // are switched on. The first run after setting a webhook only records what's there, so old ones aren't
 // posted. notify(fresh) gets the new ones for desktop notifications; activity(kinds) tells the window.
+// Trade Me dates come back as "/Date(ms)/" in JSON.
+const msOf = (d) => {
+  const m = /Date\((\d+)/.exec(d || '');
+  return m ? +m[1] : Date.parse(d || '') || 0;
+};
+
 async function poll({ tm, accounts, notify, activity }) {
   const d = store.discordConfig();
   const g = store.load().general?.notify || {};
   const seen = { sales: new Set(d.seen.sales), questions: new Set(d.seen.questions) };
   const fresh = [];
+  const quiet = new Set(); // kinds that changed only with items from before an account was added
   for (const acc of accounts) {
     if (acc.env === 'sandbox') continue;
+    // A newly added account's older sales/questions are only recorded (they still show in the app).
+    const added = Date.parse(acc.addedAt || '') || 0;
     const sold = await tm.api(acc, 'GET', '/v1/MyTradeMe/SoldItems/Last45Days.json?rows=200&photo_size=List').catch(() => null);
     for (const i of sold?.List || []) {
       const key = String(i.PurchaseId || `${i.ListingId}-${i.SoldDate}`);
       if (seen.sales.has(key)) continue;
       seen.sales.add(key);
+      if (msOf(i.SoldDate) < added) {
+        quiet.add('sales');
+        continue;
+      }
       fresh.push(['sales', {
         kind: 'sale',
         title: `Sold: ${i.Title}`,
@@ -123,6 +136,10 @@ async function poll({ tm, accounts, notify, activity }) {
       const key = String(q.ListingQuestionId);
       if (seen.questions.has(key)) continue;
       seen.questions.add(key);
+      if (msOf(q.AskedDate) < added) {
+        quiet.add('questions');
+        continue;
+      }
       fresh.push(['questions', {
         kind: 'question',
         title: `Question on #${q.ListingId}`,
@@ -136,7 +153,7 @@ async function poll({ tm, accounts, notify, activity }) {
   if (d.primed) {
     for (const [kind, p] of fresh) send(kind, p); // send() skips kinds switched off for Discord
     notify?.(fresh.filter(([kind]) => g[kind]));
-    const kinds = [...new Set(fresh.map(([kind]) => kind))];
+    const kinds = [...new Set([...fresh.map(([kind]) => kind), ...quiet])];
     if (kinds.length) activity?.(kinds);
   }
   store.discordSeen({ sales: [...seen.sales], questions: [...seen.questions] }, true);

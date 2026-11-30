@@ -309,8 +309,8 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .sold-stats b { font-size: 24px; font-weight: 500; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .sold-stats .payout-stat { background: var(--sand); }
 .sold-stats .payout-stat span, .sold-stats .payout-stat b { color: var(--sand-ink); }
-.sold-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 70px 90px 90px 80px 90px 150px 32px; gap: 14px; align-items: center; padding: 8px 12px; border-radius: 12px; }
-.sold-table.with-acc .sold-row { grid-template-columns: 52px minmax(0, 1fr) 110px 70px 90px 90px 80px 90px 150px 32px; }
+.sold-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 70px 40px 90px 90px 80px 90px 150px 32px; gap: 14px; align-items: center; padding: 8px 12px; border-radius: 12px; }
+.sold-table.with-acc .sold-row { grid-template-columns: 52px minmax(0, 1fr) 110px 70px 40px 90px 90px 80px 90px 150px 32px; }
 .sold-row [data-courier] { white-space: nowrap; }
 /* Lowest exact match */
 .lm { display: block; font-size: 12px; margin-top: 2px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -461,6 +461,7 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .pay-tag { font-style: normal; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: var(--panel-2); color: var(--muted); }
 .pay-tag.p32 { background: #3d7bff26; color: #8fb3ff; }
 .pay-tag.p64 { background: #5fd3a026; color: var(--green); }
+.pay-tag.sold-out { background: #ffb02e26; color: #ffb02e; align-self: flex-start; margin-top: 3px; }
 .pay-tag.p4 { background: #d9d2c326; color: var(--sand); }
 
 /* relist table */

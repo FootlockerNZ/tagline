@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('api', {
   accountPayments: (accountId) => call('account:payments', accountId),
   accountBalance: (accountId) => call('account:balance', accountId),
   priceComps: (payload) => call('price:comps', payload),
+  priceSold: (payload) => call('price:sold', payload),
   sold: (accountIds) => call('sold:list', accountIds),
   live: (accountIds) => call('live:list', accountIds),
   getListing: (payload) => call('listing:get', payload),

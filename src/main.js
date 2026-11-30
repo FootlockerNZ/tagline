@@ -11,6 +11,7 @@ const trace = require('./trace');
 const discord = require('./discord');
 const feedback = require('./feedback');
 const aiphoto = require('./aiphoto');
+const titlematch = require('./titlematch');
 
 // Everything logged to History also goes to Discord (when a webhook is set and Activity is on).
 const addHistoryOnly = store.addHistory;
@@ -350,17 +351,11 @@ handle('relist:run', async ({ accountId, ids, meta = {} }) => {
 // Suggested price from comparable live listings (Trade Me doesn't expose past sale prices).
 // Searches by SKU and by model name, keeps listings that carry the same SKU or the same model name
 // with no other style code, ignores size and your own listings, and only uses Buy Now prices.
-const STOP = new Set(['retro', 'men', 'mens', 'womens', 'wmns', 'women', 'unisex', 'shoes', 'shoe', 'sneakers', 'sneaker', 'the', 'and', 'og', 'new', 'brand']);
-const CODE_RES = Object.values(sku.BRANDS).map((b) => new RegExp('\\b' + b.re.source.replace(/^\^|\$$/g, '').replace('(?=.{6})', '') + '\\b', 'gi'));
 handle('price:comps', async ({ accountId, sku: rawSku, name, brand, isNew }) => {
   const acc = account(accountId);
   const code = sku.normalize(rawSku);
   const own = new Set(store.load().accounts.map((a) => a.memberId));
-  const tokens = String(name || '')
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, ' ')
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length > 1 && !STOP.has(t) && t !== String(brand || '').toLowerCase());
+  const tokens = titlematch.queryTokens(name, brand);
   const queries = [code, tokens.length >= 2 ? `${brand || ''} ${tokens.join(' ')}`.trim() : ''].filter(Boolean);
 
   const seen = new Map();
@@ -370,21 +365,16 @@ handle('price:comps', async ({ accountId, sku: rawSku, name, brand, isNew }) => 
   }
 
   // Kids/infant pairs sell for far less; skip them unless the item itself is a kids' version.
-  const KIDS = /\b(infants?|toddlers?|td|ps|gs|pre-?school|grade school|youth|kids?|baby|\d{1,2}(\.5)?\s?[cy])\b/i;
-  const wantKids = KIDS.test(String(name || ''));
+  const wantKids = titlematch.KIDS.test(String(name || ''));
   const comps = [];
   for (const i of seen.values()) {
-    if (!wantKids && KIDS.test(String(i.Title || ''))) continue;
+    if (!wantKids && titlematch.KIDS.test(String(i.Title || ''))) continue;
     if (own.has(i.MemberId) || !(i.BuyNowPrice > 0)) continue;
     if (!i.IsNew) continue; // brand-new listings only
     const title = String(i.Title || '');
-    const t = title.toLowerCase();
-    const codes = CODE_RES.flatMap((re) => title.toUpperCase().match(re) || []);
-    const hasCode = code && (t.includes(code.toLowerCase()) || codes.includes(code));
-    const nameMatch = tokens.length >= 2 && tokens.every((w) => t.includes(w));
-    const otherCode = codes.length && !codes.includes(code);
-    if (!(hasCode || (nameMatch && !otherCode))) continue;
-    comps.push({ id: i.ListingId, title, price: i.BuyNowPrice, url: tm.listingUrl(acc.env, i.ListingId), picture: i.PictureHref || '', exact: !!hasCode, afterpay: !!i.HasAfterpay });
+    const test = titlematch.titleTest(title, code, tokens);
+    if (!test.ok) continue;
+    comps.push({ id: i.ListingId, title, price: i.BuyNowPrice, url: tm.listingUrl(acc.env, i.ListingId), picture: i.PictureHref || '', exact: test.exact, afterpay: !!i.HasAfterpay });
   }
   comps.sort((a, b) => b.exact - a.exact || a.price - b.price);
 
@@ -570,6 +560,9 @@ handle('sold:list', async (accountIds) => {
   const out = [];
   for (const id of accountIds) {
     const acc = account(id);
+    // Listings still live: a sale whose listing isn't among them took the last one (sold out).
+    // If this lookup fails, nothing is marked sold out.
+    const live = await liveFor(id).then((l) => new Set(l.map((x) => x.listingId))).catch(() => null);
     for (let page = 1; page <= 10; page++) {
       const r = await tm.api(acc, 'GET', `/v1/MyTradeMe/SoldItems/Last45Days.json?page=${page}&rows=200&photo_size=List`);
       for (const i of r.List || []) {
@@ -590,6 +583,7 @@ handle('sold:list', async (accountIds) => {
           soldDate: tmDate(i.SoldDate),
           buyer: i.Buyer?.Nickname || '',
           qty,
+          soldOut: !!live && !live.has(i.ListingId),
           subtotal,
           shipping,
           total: i.TotalSalePrice ?? subtotal + shipping,
@@ -701,6 +695,10 @@ handle('ai:saveRef', ({ key, dataUrl }) => aiphoto.saveRef(key, dataUrl));
 handle('ai:ref', (file) => aiphoto.refDataUrl(file));
 handle('ai:generate', (payload) => aiphoto.generate(payload));
 handle('price:match', (payload) => require('./match').findMatches(payload));
+// Latest sold: recently closed listings of the same product that actually sold (free, no AI).
+handle('price:sold', ({ sku: rawSku, name, brand, isNew }) =>
+  require('./sold').findSold({ sku: sku.normalize(rawSku), name, brand, isNew, ownMemberIds: store.load().accounts.map((a) => a.memberId).filter(Boolean) }),
+);
 handle('ai:jobs:save', (job) => aiphoto.saveJob(job));
 handle('ai:jobs:load', () => aiphoto.loadJobs());
 handle('ai:jobs:delete', (id) => aiphoto.deleteJob(id));
