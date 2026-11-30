@@ -179,6 +179,7 @@ code { background: var(--panel-2); color: var(--sand); padding: 2px 6px; border-
 .results div:hover { background: var(--panel-2); }
 .results div small { color: var(--muted); margin-left: 6px; }
 .ship-row { display: grid; grid-template-columns: 1fr 120px 40px; gap: 8px; margin-bottom: 8px; }
+.ship-row > button { padding: 0; justify-content: center; }
 .settings { max-width: 880px; }
 
 /* underline sub-tabs */
@@ -309,8 +310,8 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .sold-stats b { font-size: 24px; font-weight: 500; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .sold-stats .payout-stat { background: var(--sand); }
 .sold-stats .payout-stat span, .sold-stats .payout-stat b { color: var(--sand-ink); }
-.sold-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 70px 90px 90px 80px 90px 110px; gap: 14px; align-items: center; padding: 8px 12px; border-radius: 12px; }
-.sold-table.with-acc .sold-row { grid-template-columns: 52px minmax(0, 1fr) 110px 70px 90px 90px 80px 90px 110px; }
+.sold-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 70px 90px 90px 80px 90px 110px 32px; gap: 14px; align-items: center; padding: 8px 12px; border-radius: 12px; }
+.sold-table.with-acc .sold-row { grid-template-columns: 52px minmax(0, 1fr) 110px 70px 90px 90px 80px 90px 110px 32px; }
 .sold-row [data-courier] { white-space: nowrap; }
 /* Lowest exact match */
 .lm { display: block; font-size: 12px; margin-top: 2px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -410,8 +411,8 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .trk-events li:first-child b { color: var(--lavender); }
 .trk-events span { grid-column: 1; color: var(--muted); font-size: 12.5px; }
 .trk-events small { grid-column: 2; grid-row: 1; color: var(--muted); white-space: nowrap; }
-.live-table .sold-row { grid-template-columns: 22px 52px minmax(0, 1fr) 80px 90px 100px 100px 56px 70px 80px 32px; }
-.live-table.with-acc .sold-row { grid-template-columns: 22px 52px minmax(0, 1fr) 110px 80px 90px 100px 100px 56px 70px 80px 32px; }
+.live-table .sold-row { grid-template-columns: 22px 52px minmax(0, 1fr) 80px 90px 44px 100px 100px 56px 70px 80px 32px; }
+.live-table.with-acc .sold-row { grid-template-columns: 22px 52px minmax(0, 1fr) 110px 80px 90px 44px 100px 100px 56px 70px 80px 32px; }
 .watch-num { color: var(--lavender); font-weight: 600; }
 .sold-stats.five { grid-template-columns: repeat(5, 1fr); }
 /* Drop price modal */
@@ -539,7 +540,38 @@ button:focus-visible { outline: none; box-shadow: 0 0 0 3px #c8c6ff59; }
 .dp-lowest.under { color: var(--red); }
 .dp-lowest.none { color: var(--muted); text-decoration: none; }
 /* Search boxes on Live, Relist and Sold */
-.search-box { display: flex; align-items: center; gap: 6px; margin-left: auto; background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 0 10px; min-width: 240px; }
+.search-box { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 14px; background: var(--field); border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; }
 .search-box:focus-within { border-color: var(--lavender); }
 .search-box span { color: var(--muted); font-size: 16px; }
-.search-box input { border: 0; background: none; padding: 9px 0; width: 100%; outline: none; }
+.search-box input { border: 0; background: none; padding: 12px 0; width: 100%; outline: none; font-size: 14px; }
+
+/* Analytics */
+.an-sub { color: var(--muted); font-size: 11.5px; }
+.sold-stats .payout-stat .an-sub { color: var(--sand-ink); opacity: .75; }
+.an-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.an-grid .card { margin-bottom: 14px; }
+.an-card h2 .an-h2-note, .an-h2-note { float: right; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--muted); }
+.an-bars { display: flex; align-items: flex-end; gap: 3px; height: 150px; padding-top: 6px; }
+.an-bar { flex: 1; height: 100%; display: flex; align-items: flex-end; border-radius: 4px; background: #ffffff06; }
+.an-bar i { display: block; width: 100%; min-height: 2px; background: var(--sand); border-radius: 4px; }
+.an-bar:hover i { background: var(--lavender); }
+.an-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 11.5px; margin-top: 6px; }
+.an-hbar { display: grid; grid-template-columns: 100px 1fr 34px; align-items: center; gap: 10px; margin: 7px 0; font-size: 13px; }
+.an-hbar span { color: var(--muted); }
+.an-hbar i { height: 10px; background: #ffffff08; border-radius: 99px; overflow: hidden; }
+.an-hbar b { display: block; height: 100%; background: var(--lavender); border-radius: 99px; }
+.an-hbar em { font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
+.an-kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.an-kv:last-child { border-bottom: 0; }
+.an-kv span { color: var(--muted); }
+.an-kv b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.an-table .an-row { display: grid; grid-template-columns: minmax(0, 1fr) 60px 100px 90px 100px 80px; gap: 12px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.an-table .an-row:last-child { border-bottom: 0; }
+.an-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-head { color: var(--muted); font-size: 12px; font-weight: 500; }
+.an-srow { display: grid; grid-template-columns: 44px minmax(0, 1fr) 90px 70px 90px 120px 50px 80px; gap: 12px; align-items: center; padding: 7px 4px; border-bottom: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
+.an-srow:last-child { border-bottom: 0; }
+.an-srow.an-live { grid-template-columns: 44px minmax(0, 1fr) 90px 80px 120px 50px 50px 64px; }
+.an-srow > img, .an-srow > .rl-noimg { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; background: #fff; }
+.an-srow s { font-size: 11.5px; }
+@media (max-width: 1100px) { .an-grid { grid-template-columns: 1fr; } }
