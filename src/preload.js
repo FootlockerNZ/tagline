@@ -63,6 +63,7 @@ contextBridge.exposeInMainWorld('api', {
   relistArchive: (payload) => call('relist:archive', payload),
   onRelistProgress: (fn) => ipcRenderer.on('relist-progress', (_e, p) => fn(p)),
   listingAlive: (payload) => call('listing:alive', payload),
+  analyticsSales: (accountIds) => call('analytics:sales', accountIds),
   backupExport: () => call('backup:export'),
   backupImport: () => call('backup:import'),
   openDataFolder: () => call('app:openData'),

@@ -132,7 +132,7 @@ function renderNav() {
 function go(v) {
   current = v;
   renderNav();
-  ({ new: renderNew, live: renderLive, relist: renderRelist, sold: renderSold, questions: renderQuestions, history: renderHistory, defaults: renderDefaults, settings: renderSettings })[v]();
+  ({ new: renderNew, live: renderLive, relist: renderRelist, sold: renderSold, questions: renderQuestions, analytics: renderAnalytics, history: renderHistory, defaults: renderDefaults, settings: renderSettings })[v]();
   // A page whose data changed while you were elsewhere, or is older than the auto refresh, reloads on open.
   if (STALE.delete(v) || (POLLED.has(v) && Date.now() - (LOADED_AT[v] || 0) > refreshMs())) refreshView(v);
 }
@@ -1544,7 +1544,7 @@ document.addEventListener('click', (e) => {
 // Thumbnails in lists (Live, Sold, Relist, History, Questions, price comparisons…) open the viewer too,
 // at Trade Me's full size. Runs before the row's own click (open link / tick checkbox).
 const fullSize = (src) => String(src || '').replace(/\/photoserver\/(?:thumb|lv2|med|gv|tq|list|plus)\//, '/photoserver/full/');
-const THUMBS = '.sold-row > img, .rl-row > img, .comp img, .match-best img, .q-head img, .hero img, .dp-row img, .h-row > img';
+const THUMBS = '.sold-row > img, .an-srow > img, .rl-row > img, .comp img, .match-best img, .q-head img, .hero img, .dp-row img, .h-row > img';
 document.addEventListener(
   'click',
   (e) => {
@@ -2370,11 +2370,11 @@ function renderRelist() {
       <div class="seg" id="rlView"><button data-v="0" class="${arch ? '' : 'on'}">Unsold</button><button data-v="1" class="${arch ? 'on' : ''}">Archived (${archived.length})</button></div>
       <button class="btn" id="rlRefresh" ${R.loading || !R.accountId || arch ? 'disabled' : ''}>${R.loading ? 'Loading…' : 'Refresh'}</button>
       <span class="hint" style="margin:0">${arch ? `${items.length} archived · ${sel.length} selected` : R.items ? `${items.length} unsold · ${sel.length} selected` : ''}</span>
-      ${searchBox('rlQ', R.q || '', 'Search title or #')}
-      <select id="rlDays" style="width:auto" title="Trade Me only keeps unsold listings for 45 days" ${arch ? 'hidden' : ''}>
+      <select id="rlDays" style="width:auto;margin-left:auto" title="Trade Me only keeps unsold listings for 45 days" ${arch ? 'hidden' : ''}>
         ${[7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${R.days === d ? 'selected' : ''}>Ended in last ${d} days</option>`).join('')}
       </select>
     </div>
+    ${(R.items || arch) && !(R.error && !arch) ? searchBox('rlQ', R.q || '', 'Search title, SKU or #') : ''}
     ${
       R.error && !arch
         ? `<div class="empty" style="color:var(--red)">${esc(R.error)}</div>`
@@ -2591,7 +2591,6 @@ function renderLive() {
         ${accs.map((a) => `<option value="${a.id}" ${a.id === LIVE.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
       </select>
       <button class="btn" id="liveRefresh" ${LIVE.loading ? 'disabled' : ''}>${LIVE.loading ? 'Loading…' : 'Refresh'}</button>
-      ${searchBox('liveQ', LIVE.q, 'Search title, SKU or #')}
     </div>
     ${
       LIVE.error
@@ -2605,20 +2604,22 @@ function renderLive() {
               <div><span>Watching</span><b>${items.reduce((s, i) => s + (i.watchers || 0), 0)}</b></div>
               <div><span>Total asking</span><b>${dollars(total)}</b></div>
             </div>
+            ${searchBox('liveQ', LIVE.q, 'Search title, SKU, # or account')}
             ${
               !items.length
                 ? `<div class="empty">${q ? 'Nothing matches that filter.' : 'Nothing for sale right now.'}</div>`
                 : `<div class="rl-table sold-table live-table ${showAcc ? 'with-acc' : ''}">
-                    <div class="sold-row rl-head"><input type="checkbox" id="liveAll" ${sel.length && sel.length === items.length ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Source</span><span>Buy Now</span><span title="Cheapest exact match on Trade Me (🔎 Lowest match)">Lowest</span><span>Bids</span><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span><span>Ends in</span><span></span></div>
+                    <div class="sold-row rl-head"><input type="checkbox" id="liveAll" ${sel.length && sel.length === items.length ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Source</span><span>Buy Now</span><span title="Quantity listed">Qty</span><span title="Cheapest exact match on Trade Me (🔎 Lowest match)">Lowest</span><span>Bids</span><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span><span>Ends in</span><span></span></div>
                     ${items
                       .map(
                         (i) => `<div class="sold-row">
                           <input type="checkbox" data-sel="${i.listingId}" ${LIVE.selected.has(i.listingId) ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/>
                           ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}${i.sku ? ' · ' + esc(i.sku) : ''}${i.quantity > 1 ? ` · ${i.quantity} left` : ''}</a>${st(i.listingId)}</span>
+                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}${i.sku ? ' · ' + esc(i.sku) : ''}</a>${st(i.listingId)}</span>
                           ${showAcc ? `<span class="rl-muted">${esc(i.nickname)}</span>` : ''}
                           <span>${fromApp.has(+i.listingId) ? '<i class="pay-tag">App</i>' : '<i class="pay-tag" style="opacity:.6">Trade Me</i>'}</span>
                           <span class="rl-num">${i.buyNow ? dollars(i.buyNow) : '—'}</span>
+                          <span class="rl-num ${i.quantity > 1 ? '' : 'rl-muted'}" ${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `title="${i.remaining} left of ${i.quantity} listed"` : ''}>${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `${i.remaining}<small class="rl-muted">/${i.quantity}</small>` : i.quantity ?? 1}</span>
                           <span class="rl-num">${liveMatchCell(i)}</span>
                           <span class="rl-muted">${i.bids ? `${i.bids} · ${dollars(i.maxBid)}` : i.buyNow && !i.start ? '' : `from ${dollars(i.start)}`}</span>
                           <span class="rl-num ${i.views ? '' : 'rl-muted'}">${i.views ?? 0}</span>
@@ -3512,8 +3513,7 @@ function renderSold() {
       <button class="btn" id="soldRefresh" ${SOLD.loading ? 'disabled' : ''}>${SOLD.loading ? 'Loading…' : 'Refresh'}</button>
       <button class="btn" id="soldCourier" title="Open Trade Me's Book a courier page">📦 Book a courier</button>
       ${single ? `<div class="seg" id="soldMode"><button data-m="list" class="${mode === 'list' ? 'on' : ''}">Sales list</button><button data-m="page" class="${mode === 'page' ? 'on' : ''}">Trade Me page</button></div>` : ''}
-      ${mode === 'page' ? '' : searchBox('soldQ', SOLD.q || '', 'Search title, buyer or #')}
-      <div class="seg ${mode === 'page' ? 'hidden' : ''}" id="soldDays" style="${mode === 'page' ? 'margin-left:auto' : ''}">
+      <div class="seg ${mode === 'page' ? 'hidden' : ''}" id="soldDays" style="margin-left:auto">
         ${[7, 14, 30, 45].map((d) => `<button data-d="${d}" class="${SOLD.days === d ? 'on' : ''}">${d} days</button>`).join('')}
       </div>
     </div>
@@ -3538,6 +3538,7 @@ function renderSold() {
               <div><span>Fees${courier ? ' + courier' : ''}</span><b>${fees ? '−' + money(fees) : '$0.00'}</b></div>
               <div class="payout-stat"><span>Your payout</span><b>${dollars(sum('payout'))}</b></div>
             </div>
+            ${searchBox('soldQ', SOLD.q || '', 'Search title, buyer, # or tracking number')}
             ${
               !items.length
                 ? `<div class="empty">No sales in the last ${SOLD.days} days.</div>`
@@ -4011,6 +4012,306 @@ const H_ACTIONS = {
 };
 const H_FILTERS = [['all', 'All'], ['listed', 'Listed'], ['price', 'Prices'], ['edited', 'Edits'], ['withdrawn', 'Withdrawn'], ['relisted', 'Relisted'], ['archived', 'Archived'], ['answered', 'Questions'], ['accounts', 'Accounts']];
 const H = { filter: 'all', q: '' };
+/* ---------- ANALYTICS ---------- */
+// Sales and listing stats from three sources: History (when each item was first listed through the app,
+// its price changes and relists), sales (Trade Me's last 45 days, plus every sale seen before, kept on
+// this computer), and what's live now. A relisted item is followed back through its old listing
+// numbers, so "time to sell" and "price drop" run from when it was first listed, not the latest relist.
+const AN = { days: 30, scope: 'all', sales: null, live: null, loading: false, error: '', fresh: true };
+const DAY = 86400000;
+const anDays = (ms) => (ms == null ? '—' : ms < DAY ? `${Math.max(1, Math.round(ms / 3600000))}h` : `${(ms / DAY).toFixed(ms < 10 * DAY ? 1 : 0)}d`);
+const anPct = (x) => (x == null || !isFinite(x) ? '—' : `${Math.round(x * 100)}%`);
+const median = (a) => {
+  const s = [...a].sort((x, y) => x - y);
+  return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null;
+};
+const avg = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null);
+
+// Links each listing number to the one it was relisted / imported from, and gathers History by listing.
+function listingLineage(history) {
+  const parent = new Map();
+  const events = new Map();
+  for (const h of history) {
+    const id = +h.listingId;
+    if (!id) continue;
+    if (!events.has(id)) events.set(id, []);
+    events.get(id).push(h);
+    const old = +(h.oldListingId || (/(?:Was|Imported from) #(\d+)/.exec(h.detail || '') || [])[1] || 0);
+    if (old && old !== id && (h.action === 'relisted' || h.action === 'listed')) parent.set(id, old);
+  }
+  const chain = (id) => {
+    const ids = [+id];
+    while (parent.has(ids[ids.length - 1]) && ids.length < 50) ids.push(parent.get(ids[ids.length - 1]));
+    return ids;
+  };
+  // Everything known about a listing and the listings before it: first listed (through the app, or
+  // else the earliest date known), first price, price drops and relists.
+  const story = (id, fallback = {}) => {
+    const ids = chain(id);
+    const evs = ids.flatMap((x) => events.get(x) || []).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const listed = evs.find((h) => !h.action || h.action === 'listed');
+    const firstAt = listed?.at || [evs[0]?.at, fallback.listedDate].filter(Boolean).sort()[0] || null;
+    const priced = evs.find((h) => h.from != null || h.price != null);
+    const firstPrice = +(listed?.price ?? priced?.from ?? priced?.price ?? fallback.buyNow ?? 0) || null;
+    const changes = evs.filter((h) => (h.action === 'price' || h.action === 'edited') && h.from != null && h.to != null && +h.to !== +h.from);
+    return {
+      root: ids[ids.length - 1],
+      viaApp: !!listed,
+      firstAt,
+      firstPrice,
+      drops: changes.filter((h) => +h.to < +h.from).length,
+      rises: changes.filter((h) => +h.to > +h.from).length,
+      relists: ids.length - 1,
+    };
+  };
+  return { chain, story };
+}
+
+async function loadAnalytics() {
+  const accs = envAccounts();
+  AN.scope = AN.scope === 'all' || accs.some((a) => a.id === AN.scope) ? AN.scope : 'all';
+  const ids = AN.scope === 'all' ? accs.map((a) => a.id) : [AN.scope];
+  if (!ids.length) return;
+  AN.loading = true;
+  AN.error = '';
+  if (current === 'analytics') renderAnalytics();
+  try {
+    S = await api.getSettings();
+    const [s, live] = await Promise.all([api.analyticsSales(ids), api.live(ids).catch(() => null)]);
+    AN.sales = s.sales;
+    AN.fresh = s.fresh;
+    AN.live = live;
+    AN.loadedFor = AN.scope;
+  } catch (err) {
+    AN.error = err.message;
+  }
+  AN.loading = false;
+  if (current === 'analytics') renderAnalytics();
+}
+
+function renderAnalytics() {
+  const accs = envAccounts();
+  if (!AN.loading && (!AN.sales || AN.loadedFor !== AN.scope) && !AN.error && accs.length) return loadAnalytics();
+  const now = Date.now();
+  const from = AN.days ? now - AN.days * DAY : 0;
+  const inPeriod = (iso) => iso && new Date(iso).getTime() >= from;
+  const nick = new Set(AN.scope === 'all' ? accs.map((a) => a.nickname) : [accs.find((a) => a.id === AN.scope)?.nickname]);
+  const history = (S.history || []).filter((h) => h.env === S.env && nick.has(h.accountNickname));
+  const L = listingLineage(history);
+  const courier = +S.courierCost || 0;
+  const showAcc = AN.scope === 'all' && accs.length > 1;
+
+  // Each sale with its listing's story.
+  const sales = (AN.sales || [])
+    .filter((s) => inPeriod(s.soldDate))
+    .map((s) => {
+      const st = L.story(s.listingId, s);
+      const unit = (s.subtotal || 0) / (s.qty || 1);
+      const net = Math.round(((s.payout || 0) - (s.pickup ? 0 : courier)) * 100) / 100;
+      return { ...s, ...st, unit, net, ttl: st.firstAt ? new Date(s.soldDate) - new Date(st.firstAt) : null, drop: st.firstPrice ? (st.firstPrice - unit) / st.firstPrice : null };
+    })
+    .sort((a, b) => String(b.soldDate).localeCompare(String(a.soldDate)));
+  const sum = (arr, k) => arr.reduce((t, x) => t + (x[k] || 0), 0);
+  const ttls = sales.map((s) => s.ttl).filter((x) => x != null && x >= 0);
+  const fullPrice = sales.filter((s) => s.firstPrice && s.unit >= s.firstPrice - 0.005);
+  const dropped = sales.filter((s) => s.drop != null && s.drop > 0.005);
+
+  // Sell-through: items first listed through the app in this period, and how many have sold since.
+  const soldRoots = new Set((AN.sales || []).map((s) => L.chain(s.listingId).pop()));
+  const listedHere = history.filter((h) => (!h.action || h.action === 'listed') && inPeriod(h.at) && !/Imported from/.test(h.detail || ''));
+  const listedRoots = new Set(listedHere.map((h) => L.chain(h.listingId).pop()));
+  const sellThrough = listedRoots.size ? [...listedRoots].filter((r) => soldRoots.has(r)).length / listedRoots.size : null;
+
+  // Live now, oldest first (age from first listed).
+  const live = (AN.live || [])
+    .map((i) => {
+      const st = L.story(i.listingId, { listedDate: i.startDate, buyNow: i.buyNow });
+      return { ...i, ...st, age: st.firstAt ? now - new Date(st.firstAt) : null, price: i.buyNow || i.start || 0 };
+    })
+    .sort((a, b) => (b.age || 0) - (a.age || 0));
+
+  const count = (pred) => history.filter((h) => inPeriod(h.at) && pred(h)).length;
+  const activity = [
+    ['Listed', count((h) => (!h.action || h.action === 'listed') && !/Imported from/.test(h.detail || ''))],
+    ['Relisted', count((h) => h.action === 'relisted')],
+    ['Price drops', count((h) => (h.action === 'price' || h.action === 'edited') && h.from != null && +h.to < +h.from)],
+    ['Price rises', count((h) => (h.action === 'price' || h.action === 'edited') && h.from != null && +h.to > +h.from)],
+    ['Withdrawn', count((h) => h.action === 'withdrawn')],
+  ];
+
+  // Sales per week (or per day for 7/30 days).
+  const byDay = AN.days && AN.days <= 30;
+  const start = AN.days ? from : Math.min(now, ...sales.map((s) => new Date(s.soldDate).getTime()));
+  const step = byDay ? DAY : 7 * DAY;
+  const nBins = Math.max(1, Math.ceil((now - start) / step));
+  const bins = Array.from({ length: Math.min(nBins, 60) }, (_, k) => ({ t: now - (Math.min(nBins, 60) - k) * step, n: 0, net: 0 }));
+  for (const s of sales) {
+    const k = Math.floor((new Date(s.soldDate) - bins[0].t) / step);
+    if (bins[k]) (bins[k].n += s.qty || 1), (bins[k].net += s.net);
+  }
+  const maxNet = Math.max(1, ...bins.map((b) => b.net));
+  const fmtDay = (t) => new Date(t).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' });
+
+  // Time-to-sell spread.
+  const buckets = [['Under a day', 0, DAY], ['1–3 days', DAY, 3 * DAY], ['3–7 days', 3 * DAY, 7 * DAY], ['1–2 weeks', 7 * DAY, 14 * DAY], ['2–4 weeks', 14 * DAY, 28 * DAY], ['4+ weeks', 28 * DAY, Infinity]].map(([l, a, b]) => [l, ttls.filter((x) => x >= a && x < b).length]);
+  const maxB = Math.max(1, ...buckets.map((b) => b[1]));
+
+  // Breakdown table rows.
+  const group = (key) => {
+    const m = new Map();
+    for (const s of sales) {
+      const k = key(s) || 'Other';
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(s);
+    }
+    return [...m.entries()]
+      .map(([k, arr]) => ({ k, n: arr.reduce((t, s) => t + (s.qty || 1), 0), net: sum(arr, 'net'), avgPrice: avg(arr.map((s) => s.unit)), ttl: median(arr.map((s) => s.ttl).filter((x) => x != null && x >= 0)), drop: avg(arr.map((s) => s.drop).filter((x) => x != null)) }))
+      .sort((a, b) => b.net - a.net);
+  };
+  const groupTable = (title, rows) =>
+    rows.length
+      ? `<div class="card an-card"><h2>${title}</h2><div class="an-table">
+          <div class="an-row an-head"><span></span><span>Sold</span><span>Payout</span><span>Avg price</span><span>Time to sell</span><span>Avg drop</span></div>
+          ${rows
+            .slice(0, 12)
+            .map((r) => `<div class="an-row"><span class="an-name">${esc(r.k)}</span><span>${r.n}</span><span>${dollars(r.net)}</span><span>${dollars(r.avgPrice)}</span><span>${anDays(r.ttl)}</span><span>${anPct(r.drop)}</span></div>`)
+            .join('')}
+        </div></div>`
+      : '';
+  const PAY = { 32: 'Ping', 64: 'Afterpay', 4: 'Cash', 0: 'Not paid yet' };
+  const pays = Object.entries(PAY)
+    .map(([k, l]) => [l, sales.filter((s) => +s.method === +k).length])
+    .filter(([, n]) => n);
+  const offers = sales.filter((s) => s.offer).length;
+  const noDrop = sales.filter((s) => s.ttl != null && !s.drops);
+  const withDrop = sales.filter((s) => s.ttl != null && s.drops);
+  const when = (iso) => (iso ? new Date(iso).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }) : '—');
+  const units = sales.reduce((t, s) => t + (s.qty || 1), 0);
+
+  view.innerHTML = `
+    <h1>Analytics</h1>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      <select id="anAcc" style="width:auto;min-width:200px">
+        <option value="all" ${AN.scope === 'all' ? 'selected' : ''}>All accounts</option>
+        ${accs.map((a) => `<option value="${a.id}" ${a.id === AN.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
+      </select>
+      <button class="btn" id="anRefresh" ${AN.loading ? 'disabled' : ''}>${AN.loading ? 'Loading…' : 'Refresh'}</button>
+      ${!AN.fresh ? '<span class="hint" style="margin:0;color:var(--red)">Couldn\'t reach Trade Me: showing saved sales</span>' : ''}
+      <div class="seg" id="anDays" style="margin-left:auto">${[[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year'], [0, 'All time']].map(([d, l]) => `<button data-d="${d}" class="${AN.days === d ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </div>
+    ${
+      AN.error
+        ? `<div class="empty" style="color:var(--red)">${esc(AN.error)}</div>`
+        : !AN.sales
+          ? `<div class="empty">${accs.length ? '<div class="spinner" style="margin:auto"></div>' : 'Connect an account in Settings.'}</div>`
+          : `
+      <div class="sold-stats">
+        <div><span>Sold</span><b>${units}</b>${units !== sales.length ? `<small class="an-sub">in ${sales.length} sales</small>` : ""}</div>
+        <div><span>Buyers paid</span><b>${dollars(sum(sales, 'total'))}</b></div>
+        <div class="payout-stat"><span>Your payout</span><b>${dollars(sum(sales, 'net'))}</b><small class="an-sub">after fees${courier ? ' & courier' : ''}</small></div>
+        <div><span>Average sale</span><b>${sales.length ? dollars(sum(sales, 'subtotal') / units) : '—'}</b><small class="an-sub">payout ${sales.length ? dollars(sum(sales, 'net') / sales.length) : '—'} each</small></div>
+      </div>
+      <div class="sold-stats">
+        <div><span>Time to sell</span><b>${anDays(median(ttls))}</b><small class="an-sub">median · average ${anDays(avg(ttls))}</small></div>
+        <div><span>Sold at first price</span><b>${anPct(sales.length ? fullPrice.length / sales.filter((s) => s.firstPrice).length : null)}</b><small class="an-sub">${fullPrice.length} of ${sales.filter((s) => s.firstPrice).length}</small></div>
+        <div><span>Price drop before selling</span><b>${anPct(avg(sales.map((s) => s.drop).filter((x) => x != null)))}</b><small class="an-sub">${dropped.length ? `${dropped.length} dropped, by ${anPct(avg(dropped.map((s) => s.drop)))} on average` : 'none dropped'}</small></div>
+        <div><span>Sell-through</span><b>${anPct(sellThrough)}</b><small class="an-sub">${listedRoots.size ? `of ${listedRoots.size} listed through the app` : 'nothing listed through the app'}</small></div>
+      </div>
+
+      <div class="an-grid">
+        <div class="card an-card">
+          <h2>Payout per ${byDay ? 'day' : 'week'}</h2>
+          <div class="an-bars">${bins
+            .map((b) => `<div class="an-bar" title="${fmtDay(b.t)}${byDay ? '' : ` – ${fmtDay(b.t + step - DAY)}`}: ${b.n} sold · ${dollars(b.net)}"><i style="height:${(b.net / maxNet) * 100}%"></i></div>`)
+            .join('')}</div>
+          <div class="an-axis"><span>${fmtDay(bins[0].t)}</span><span>today</span></div>
+        </div>
+        <div class="card an-card">
+          <h2>Time to sell</h2>
+          ${buckets.map(([l, n]) => `<div class="an-hbar"><span>${l}</span><i><b style="width:${(n / maxB) * 100}%"></b></i><em>${n}</em></div>`).join('')}
+          <p class="hint">From when it was first listed${sales.some((s) => !s.viaApp) ? ' (through the app where known, else its Trade Me start date)' : ''}, relists included.</p>
+        </div>
+      </div>
+
+      <div class="an-grid">
+        <div class="card an-card">
+          <h2>Price drops</h2>
+          <div class="an-kv"><span>Sold with no drop</span><b>${noDrop.length} · ${anDays(median(noDrop.map((s) => s.ttl)))} to sell</b></div>
+          <div class="an-kv"><span>Sold after dropping</span><b>${withDrop.length} · ${anDays(median(withDrop.map((s) => s.ttl)))} to sell</b></div>
+          <div class="an-kv"><span>Average drops before a sale</span><b>${sales.length ? (avg(sales.map((s) => s.drops)) || 0).toFixed(1) : '—'}</b></div>
+          <div class="an-kv"><span>Relisted before selling</span><b>${sales.filter((s) => s.relists).length} of ${sales.length}</b></div>
+          <div class="an-kv"><span>Sold through an offer</span><b>${offers} of ${sales.length}</b></div>
+        </div>
+        <div class="card an-card">
+          <h2>Activity</h2>
+          ${activity.map(([l, n]) => `<div class="an-kv"><span>${l}</span><b>${n}</b></div>`).join('')}
+          ${pays.length ? `<div class="an-kv"><span>Paid with</span><b>${pays.map(([l, n]) => `${l} ${n}`).join(' · ')}</b></div>` : ''}
+        </div>
+      </div>
+
+      ${showAcc ? groupTable('By account', group((s) => s.nickname)) : ''}
+      ${groupTable('By category', group((s) => s.category))}
+
+      <div class="card an-card">
+        <h2>Sales <span class="an-h2-note">${sales.length}</span></h2>
+        ${
+          sales.length
+            ? `<div class="an-sales">
+                <div class="an-srow an-head"><span></span><span>Listing</span><span>First listed</span><span>Sold</span><span>Time to sell</span><span>Price</span><span>Drops</span><span>Payout</span></div>
+                ${sales
+                  .slice(0, 200)
+                  .map(
+                    (s) => `<div class="an-srow">
+                      ${s.picture ? `<img src="${esc(s.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
+                      <span class="rl-title"><b>${esc(s.title)}</b><a href="#" data-url="${esc(s.url)}">#${s.listingId}${showAcc ? ` · ${esc(s.nickname)}` : ''}${s.qty > 1 ? ` · ${s.qty} sold` : ''}${s.offer ? ' · offer' : ''}</a></span>
+                      <span class="rl-muted" title="${s.viaApp ? 'Listed through Tagline' : 'Not listed through Tagline: its Trade Me start date'}">${when(s.firstAt)}${s.viaApp ? '' : ' <i class="pay-tag" style="opacity:.6">TM</i>'}</span>
+                      <span class="rl-muted">${when(s.soldDate)}</span>
+                      <span>${anDays(s.ttl)}${s.relists ? ` <small class="rl-muted" title="Relisted ${s.relists}×">↻${s.relists}</small>` : ''}</span>
+                      <span>${s.firstPrice && Math.abs(s.firstPrice - s.unit) > 0.005 ? `<s class="rl-muted">${dollars(s.firstPrice)}</s> ` : ''}${dollars(s.unit)}</span>
+                      <span class="${s.drops ? 'lm-err' : 'rl-muted'}">${s.drops || '—'}</span>
+                      <span>${dollars(s.net)}</span>
+                    </div>`,
+                  )
+                  .join('')}
+              </div>`
+            : `<div class="empty">No sales ${AN.days ? `in the last ${AN.days} days` : 'yet'}.</div>`
+        }
+      </div>
+
+      ${
+        live.length
+          ? `<div class="card an-card">
+              <h2>Slowest live listings <span class="an-h2-note">${live.length} live · average age ${anDays(avg(live.map((i) => i.age).filter((x) => x != null)))}</span></h2>
+              <div class="an-sales">
+                <div class="an-srow an-live an-head"><span></span><span>Listing</span><span>First listed</span><span>Age</span><span>Price</span><span>Drops</span><span>Views</span><span>Watching</span></div>
+                ${live
+                  .slice(0, 15)
+                  .map(
+                    (i) => `<div class="an-srow an-live">
+                      ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
+                      <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}${showAcc ? ` · ${esc(i.nickname)}` : ''}</a></span>
+                      <span class="rl-muted">${when(i.firstAt)}${i.viaApp ? '' : ' <i class="pay-tag" style="opacity:.6">TM</i>'}</span>
+                      <span>${anDays(i.age)}${i.relists ? ` <small class="rl-muted">↻${i.relists}</small>` : ''}</span>
+                      <span>${i.firstPrice && Math.abs(i.firstPrice - i.price) > 0.005 ? `<s class="rl-muted">${dollars(i.firstPrice)}</s> ` : ''}${dollars(i.price)}</span>
+                      <span class="${i.drops ? 'lm-err' : 'rl-muted'}">${i.drops || '—'}</span>
+                      <span>${i.views ?? 0}</span>
+                      <span>${i.watchers ?? 0}</span>
+                    </div>`,
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
+      <p class="hint">Trade Me only shares the last 45 days of sales; Tagline keeps every sale it sees on this computer, so longer periods fill in over time. "First listed" and price drops come from History, so they're most complete for items listed through Tagline.</p>`
+    }`;
+
+  $('#anAcc').onchange = (e) => ((AN.scope = e.target.value), loadAnalytics());
+  $('#anRefresh').onclick = loadAnalytics;
+  $$('#anDays button').forEach((b) => (b.onclick = () => ((AN.days = +b.dataset.d), renderAnalytics())));
+  $$('[data-url]', view).forEach((a) => (a.onclick = (e) => (e.preventDefault(), api.openExternal(a.dataset.url))));
+}
+
 async function renderHistory() {
   try {
     S = await api.getSettings();
@@ -4158,7 +4459,7 @@ function renderSettings() {
     <div class="card">
       <h2>Startup</h2>
       <div class="row">
-        <label class="f" style="max-width:260px">Open Tagline on <select id="gStart">${[['new', 'New listing'], ['live', 'Live'], ['relist', 'Relist'], ['sold', 'Sold'], ['questions', 'Questions'], ['history', 'History']]
+        <label class="f" style="max-width:260px">Open Tagline on <select id="gStart">${[['new', 'New listing'], ['live', 'Live'], ['relist', 'Relist'], ['sold', 'Sold'], ['questions', 'Questions'], ['analytics', 'Analytics'], ['history', 'History']]
           .map(([v, l]) => `<option value="${v}" ${G().startTab === v ? 'selected' : ''}>${l}</option>`)
           .join('')}</select></label>
       </div>
@@ -4195,7 +4496,7 @@ function renderSettings() {
         <button class="btn small" id="openData">Open data folder</button>
         <button class="btn small danger" id="clearHist">Clear history</button>
       </div>
-      <p class="hint" id="bkStatus">A backup has your sections, templates, AI reference photos, settings and history, for moving to another computer. It doesn't include API secrets, Trade Me logins, the Trace login, OpenAI key or Discord webhook: add those again after restoring.</p>
+      <p class="hint" id="bkStatus">A backup has your sections, templates, AI reference photos, settings, history and sales record (for Analytics), for moving to another computer. It doesn't include API secrets, Trade Me logins, the Trace login, OpenAI key or Discord webhook: add those again after restoring.</p>
     </div>
 
     <div class="card">

@@ -390,7 +390,7 @@ handle('price:comps', async ({ accountId, sku: rawSku, name, brand, isNew }) => 
       shown.slice(i, i + 5).map(async (c) => {
         c.size = sizeFrom(c.title);
         if (c.size) return;
-        const d = await tm.api(acc, 'GET', `/v1/Listings/${c.id}.json`).catch(() => null);
+        const d = await tm.api(acc, 'GET', `/v1/Listings/${c.id}.json?increment_view_count=false`).catch(() => null);
         const attr = (d?.Attributes || []).find((a) => /size/i.test(a.Name))?.DisplayValue || '';
         c.size = sizeFrom(attr) || sizeFrom(d?.Body) || attr;
       }),
@@ -445,6 +445,7 @@ const liveFor = async (id) => {
         views: i.ViewCount ?? 0,
         watchers: i.BidderAndWatchers ?? 0,
         quantity: i.Quantity ?? i.RemainingQuantity ?? null,
+        remaining: i.RemainingQuantity ?? null,
         sku: i.SKU || '',
         startDate: tmDate(i.StartDate),
         endDate: tmDate(i.EndDate),
@@ -470,7 +471,7 @@ handle('listing:import', async ({ accountId, ref }) => {
   const id = (String(ref).match(/(?:listing\/|[?&]id=|auction-|^\s*)(\d{8,12})/i) || [])[1];
   if (!id) throw new Error('Paste a Trade Me listing number or link, e.g. 6217932906 or trademe.co.nz/a/listing/6217932906');
   const acc = account(accountId);
-  const d = await tm.api(acc, 'GET', `/v1/Listings/${id}.json`).catch((e) => {
+  const d = await tm.api(acc, 'GET', `/v1/Listings/${id}.json?increment_view_count=false`).catch((e) => {
     throw new Error(/404/.test(e.message) ? `Listing #${id} wasn't found on Trade Me (it may be too old).` : e.message);
   });
   const photos = (d.Photos || []).map((p) => p.Value?.FullSize || p.Value?.Large).filter(Boolean);
@@ -556,7 +557,43 @@ handle('listing:withdraw', async ({ accountId, listingId, sold, salePrice, reaso
 
 // Sold items (Trade Me keeps 45 days) for one or more accounts, with the real fees and payout.
 const SOLD_STATUS = { 0: 'Unknown', 10: 'Awaiting payment', 20: 'Paid', 30: 'Shipped', 40: 'Completed' };
+// Sales archive for Analytics: Trade Me only gives the last 45 days of sales, so every sale seen is
+// kept in userData/sales.json (no buyer addresses, just what the stats need).
+const salesFile = () => path.join(app.getPath('userData'), 'sales.json');
+const loadSales = () => {
+  try {
+    return JSON.parse(fs.readFileSync(salesFile(), 'utf8'));
+  } catch {
+    return {};
+  }
+};
+function keepSales(list) {
+  const all = loadSales();
+  for (const s of list) {
+    const { parcels, pending, status, booked, ...rest } = s;
+    all[String(s.purchaseId || `${s.listingId}-${s.soldDate}`)] = rest;
+  }
+  fs.writeFileSync(salesFile(), JSON.stringify(all));
+}
+handle('analytics:sales', async (accountIds) => {
+  let fresh = true;
+  try {
+    keepSales(await soldList(accountIds));
+  } catch {
+    fresh = false; // offline or a login problem: show what's saved
+  }
+  const ids = new Set(accountIds);
+  return { fresh, sales: Object.values(loadSales()).filter((s) => ids.has(s.accountId)) };
+});
+
 handle('sold:list', async (accountIds) => {
+  const out = await soldList(accountIds);
+  try {
+    keepSales(out);
+  } catch {}
+  return out;
+});
+async function soldList(accountIds) {
   const out = [];
   for (const id of accountIds) {
     const acc = account(id);
@@ -599,13 +636,20 @@ handle('sold:list', async (accountIds) => {
           pickup: i.ShippingType === 2,
           booked: !!i.TradeMeShippingBookingId,
           parcels: (i.TrackedParcels || []).map((p) => ({ ref: p.TrackingReference, courier: p.CourierCompanyName || '', url: p.TrackingUrl || '' })).filter((p) => p.ref),
+          // For Analytics
+          listedDate: tmDate(i.StartDate),
+          buyNow: i.BuyNowPrice || null,
+          sku: i.SKU || '',
+          category: i.CategoryName || '',
+          views: i.ViewCount ?? null,
+          offer: !!i.OfferId,
         });
       }
       if (!r.List?.length || page * (r.PageSize || 200) >= r.TotalCount) break;
     }
   }
   return out.sort((a, b) => (b.soldDate || '').localeCompare(a.soldDate || ''));
-});
+}
 
 // Questions: every unanswered question, plus full Q&A threads for your current listings.
 const mapQuestion = (q) => ({
@@ -929,7 +973,7 @@ handle('listing:alive', async ({ accountId, ids }) => {
   const out = {};
   for (const id of ids || []) {
     try {
-      const d = await tm.api(acc, 'GET', `/v1/Listings/${+id}.json`);
+      const d = await tm.api(acc, 'GET', `/v1/Listings/${+id}.json?increment_view_count=false`);
       const end = tmDate(d.EndDate);
       out[id] = { alive: !(end && new Date(end) < new Date()) && !d.IsClosed, price: d.BuyNowPrice || null };
     } catch (e) {
@@ -942,6 +986,7 @@ handle('listing:alive', async ({ accountId, ids }) => {
 
 handle('backup:export', async () => {
   const data = store.backup();
+  data.sales = loadSales(); // Analytics' sales archive
   const secs = [...(data.settings.profiles || []), ...Object.values(data.settings.accountProfiles || {}).flat()];
   data.aiRefs = {};
   for (const f of new Set(secs.map((s) => s?.aiRef).filter(Boolean))) {
@@ -967,6 +1012,17 @@ handle('backup:import', async () => {
     throw new Error("That file isn't a Tagline backup.");
   }
   const res = store.restore(data);
+  if (data.sales && typeof data.sales === 'object') {
+    // Account ids differ between computers: point sales at this computer's account for the same nickname.
+    const here = Object.fromEntries(store.load().accounts.map((a) => [`${a.env}|${a.nickname}`, a.id]));
+    const env = Object.fromEntries((data.accounts || []).map((a) => [a.id, a.env]));
+    const mine = loadSales();
+    for (const [k, s] of Object.entries(data.sales)) {
+      const id = here[`${env[s.accountId] || 'production'}|${s.nickname}`];
+      if (!mine[k] && id) mine[k] = { ...s, accountId: id };
+    }
+    fs.writeFileSync(salesFile(), JSON.stringify(mine));
+  }
   for (const [f, u] of Object.entries(data.aiRefs || {})) {
     try {
       aiphoto.writeRef(f, u);
