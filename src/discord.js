@@ -99,16 +99,21 @@ const msOf = (d) => {
   return m ? +m[1] : Date.parse(d || '') || 0;
 };
 
+// Only sales/questions from the last hour are announced. Anything older was already announced by an
+// earlier check, by Tagline on another computer, or happened while Tagline was closed, so it is only
+// recorded. This stops a reopened or just-updated copy from re-posting everything it hadn't seen.
+const MAX_AGE = 60 * 60 * 1000;
+
 async function poll({ tm, accounts, notify, activity }) {
   const d = store.discordConfig();
   const g = store.load().general?.notify || {};
   const seen = { sales: new Set(d.seen.sales), questions: new Set(d.seen.questions) };
   const fresh = [];
-  const quiet = new Set(); // kinds that changed only with items from before an account was added
+  const quiet = new Set(); // kinds that changed only with old items (recorded, not announced)
   for (const acc of accounts) {
     if (acc.env === 'sandbox') continue;
-    // A newly added account's older sales/questions are only recorded (they still show in the app).
-    const added = Date.parse(acc.addedAt || '') || 0;
+    // Items older than an hour, or from before the account was added, are only recorded (they still show in the app).
+    const added = Math.max(Date.parse(acc.addedAt || '') || 0, Date.now() - MAX_AGE);
     const sold = await tm.api(acc, 'GET', '/v1/MyTradeMe/SoldItems/Last45Days.json?rows=200&photo_size=List').catch(() => null);
     for (const i of sold?.List || []) {
       const key = String(i.PurchaseId || `${i.ListingId}-${i.SoldDate}`);
@@ -136,7 +141,7 @@ async function poll({ tm, accounts, notify, activity }) {
       const key = String(q.ListingQuestionId);
       if (seen.questions.has(key)) continue;
       seen.questions.add(key);
-      if (msOf(q.AskedDate) < added) {
+      if (msOf(q.CommentDate) < added) {
         quiet.add('questions');
         continue;
       }

@@ -310,6 +310,7 @@ handle('relist:list', async (accountId) => {
         price: i.BuyNowPrice || i.StartPrice,
         isBuyNow: !!i.BuyNowPrice,
         endDate: tmDate(i.EndDate),
+        categoryNumber: i.Category || '',
         picture: i.PictureHref || '',
         url: tm.listingUrl(acc.env, i.ListingId),
       });
@@ -322,7 +323,7 @@ handle('relist:list', async (accountId) => {
 // Archive/unarchive relistable listings. `items` are the rows from relist:list (or just { listingId } to unarchive).
 handle('relist:archive', ({ accountId, items, archived }) => {
   const acc = account(accountId);
-  const pick = ({ listingId, title, price, isBuyNow, endDate, picture, url }) => ({ listingId: +listingId, env: acc.env, memberId: acc.memberId, title, price, isBuyNow, endDate, picture, url });
+  const pick = ({ listingId, title, price, isBuyNow, endDate, picture, url, categoryNumber }) => ({ listingId: +listingId, env: acc.env, memberId: acc.memberId, title, price, isBuyNow, endDate, picture, url, categoryNumber });
   store.setArchived(items.map(pick), archived);
   for (const i of items) logAction(acc, archived ? 'archived' : 'unarchived', { listingId: +i.listingId, title: i.title || store.load().relistArchive[i.listingId]?.title, price: i.price, thumb: i.picture });
   return store.publicSettings();
@@ -437,6 +438,7 @@ const liveFor = async (id) => {
         title: i.Title,
         picture: i.PictureHref || '',
         url: tm.listingUrl(acc.env, i.ListingId),
+        categoryNumber: i.Category || '',
         buyNow: i.BuyNowPrice || 0,
         start: i.StartPrice || 0,
         maxBid: i.MaxBidAmount || 0,
@@ -641,6 +643,7 @@ async function soldList(accountIds) {
           buyNow: i.BuyNowPrice || null,
           sku: i.SKU || '',
           category: i.CategoryName || '',
+          categoryNumber: i.Category || '',
           views: i.ViewCount ?? null,
           offer: !!i.OfferId,
         });
@@ -673,7 +676,7 @@ handle('questions:list', async (accountId) => {
   // Current listings (titles, photos) — capped so a big store doesn't hammer the API.
   for (let page = 1; page <= 5; page++) {
     const r = await tm.api(acc, 'GET', `/v1/MyTradeMe/SellingItems/All.json?page=${page}&rows=100&photo_size=List`);
-    for (const i of r.List || []) ensure(i.ListingId, { title: i.Title, picture: i.PictureHref, endDate: tmDate(i.EndDate) });
+    for (const i of r.List || []) ensure(i.ListingId, { title: i.Title, picture: i.PictureHref, endDate: tmDate(i.EndDate), categoryNumber: i.Category || '' });
     if (!r.List?.length || page * (r.PageSize || 100) >= r.TotalCount) break;
   }
 
@@ -782,7 +785,7 @@ handle('templates:fromListings', async ({ accountId, categoryNumber, shipping = 
   const live = (await liveFor(accountId)).sort((a, b) => (b.startDate || '').localeCompare(a.startDate || ''));
   if (!live.length) throw new Error(`${acc.nickname} has no live listings to learn from. List something first.`);
   // Full details (category, description, attributes) only come from the listing itself, so fetch the newest few.
-  const details = (await Promise.all(live.slice(0, 15).map((l) => tm.api(acc, 'GET', `/v1/Listings/${l.listingId}.json`).catch(() => null)))).filter(Boolean);
+  const details = (await Promise.all(live.slice(0, 15).map((l) => tm.api(acc, 'GET', `/v1/Listings/${l.listingId}.json?increment_view_count=false`).catch(() => null)))).filter(Boolean);
   // Prefer listings in this section's category; fall back to any if none match.
   const matching = details.filter((d) => String(d.Category) === String(categoryNumber));
   const picked = (matching.length ? matching : details).slice(0, 5);
@@ -1036,6 +1039,8 @@ handle('app:openData', () => shell.openPath(app.getPath('userData')));
 handle('history:clear', () => (store.clearHistory(), store.publicSettings()));
 
 app.whenReady().then(() => {
+  // Run from source (npm start), the Dock shows Electron's icon unless we set ours.
+  if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(path.join(__dirname, '..', 'build', 'icon.png'));
   createWindow();
   applyLoginItem();
   schedulePoll(15000);

@@ -21,7 +21,7 @@ function toast(msg, ms = 2200) {
 let modalOnClose = null;
 function modal(html) {
   modalOnClose = null;
-  $('#modalCard').classList.remove('ai-wide');
+  $('#modalCard').classList.remove('ai-wide', 'dp-wide');
   delete $('#modalCard').dataset.job;
   $('#modalCard').innerHTML = html;
   $('#modal').classList.remove('hidden');
@@ -2350,6 +2350,7 @@ function renderRelist() {
     R.accountId = S.defaultAccountId && accs.some((a) => a.id === S.defaultAccountId) ? S.defaultAccountId : accs[0]?.id || null;
     R.items = null;
   }
+  const catHtml = catSelect(R.accountId ? [R.accountId] : []);
   const cutoff = Date.now() - R.days * 86400000;
   const archive = S.relistArchive || {};
   const acc = accs.find((a) => a.id === R.accountId);
@@ -2359,7 +2360,7 @@ function renderRelist() {
     .sort((a, b) => (b.archivedAt || '').localeCompare(a.archivedAt || ''));
   const arch = R.showArchived;
   const items = (arch ? archived : (R.items || []).filter((i) => !archive[i.listingId] && (!i.endDate || new Date(i.endDate) >= cutoff))).filter((i) =>
-    searchHit(R.q, i.title, i.listingId, i.sku),
+    searchHit(R.q, i.title, i.listingId, i.sku) && inCat(i.categoryNumber),
   );
   const pending = arch ? items : items.filter((i) => !R.results[i.listingId]?.ok);
   const sel = pending.filter((i) => R.selected.has(i.listingId));
@@ -2367,6 +2368,7 @@ function renderRelist() {
     <h1>Relist</h1>
     <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
       <select id="rlAcc" style="width:auto;min-width:200px">${accs.map((a) => `<option value="${a.id}" ${a.id === R.accountId ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('') || '<option>No accounts</option>'}</select>
+      ${catHtml}
       <div class="seg" id="rlView"><button data-v="0" class="${arch ? '' : 'on'}">Unsold</button><button data-v="1" class="${arch ? 'on' : ''}">Archived (${archived.length})</button></div>
       <button class="btn" id="rlRefresh" ${R.loading || !R.accountId || arch ? 'disabled' : ''}>${R.loading ? 'Loading…' : 'Refresh'}</button>
       <span class="hint" style="margin:0">${arch ? `${items.length} archived · ${sel.length} selected` : R.items ? `${items.length} unsold · ${sel.length} selected` : ''}</span>
@@ -2440,6 +2442,7 @@ function renderRelist() {
   $('#rlUnarch')?.addEventListener('click', () => setArchived(sel, false));
 
   bindSearch('rlQ', (v) => (R.q = v), renderRelist);
+  bindCat(renderRelist);
   $('#rlAcc').onchange = (e) => {
     R.accountId = e.target.value;
     R.items = null;
@@ -2534,6 +2537,37 @@ api.onRelistProgress(({ id, n, total, result }) => {
 });
 
 /* ---------- LIVE ---------- */
+// Category filter, shared by Live, Sold, Relist, Questions and Analytics. '' = all categories; else a
+// category number reduced to digits, matched by prefix so sub-categories count too.
+const CAT = { value: '' };
+const catDigits = (n) => String(n || '').replace(/\D/g, '');
+const scopeIds = (scope) => (scope === 'all' ? envAccounts().map((a) => a.id) : [scope]);
+// One entry per section category (the first section's name wins), across the accounts a page shows.
+function sectionCats(accountIds) {
+  const seen = new Map();
+  for (const id of accountIds) for (const s of profList(id) || []) {
+    const n = catDigits(s.category?.number);
+    if (n && !seen.has(n)) seen.set(n, s.name || n);
+  }
+  return [...seen].map(([number, name]) => ({ number, name }));
+}
+// The page's <select>, or '' unless there are two or more section categories to choose between.
+function catSelect(accountIds) {
+  const cats = sectionCats(accountIds);
+  if (cats.length < 2) return (CAT.value = '', '');
+  if (CAT.value && !cats.some((c) => c.number === CAT.value)) CAT.value = '';
+  return `<select id="catSel" style="width:auto;min-width:200px" title="Only show items in this section's category">
+    <option value="">All categories</option>
+    ${cats.map((c) => `<option value="${c.number}" ${c.number === CAT.value ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+  </select>`;
+}
+function bindCat(rerender) {
+  const el = $('#catSel');
+  if (el) el.onchange = (e) => ((CAT.value = e.target.value), rerender());
+}
+// Is an item's Trade Me category number in the chosen section category (or a sub-category)?
+const inCat = (number) => !CAT.value || catDigits(number).startsWith(CAT.value);
+
 const LIVE = { scope: null, items: null, loading: false, error: '', q: '', selected: new Set(), status: {}, running: false };
 // Account pickers start on your default account (else "All accounts"), and fall back the same way
 // if the picked account is gone or belongs to the other environment.
@@ -2572,9 +2606,10 @@ async function loadLive() {
 function renderLive() {
   const accs = envAccounts();
   LIVE.scope = pickScope(LIVE.scope);
+  const catHtml = catSelect(scopeIds(LIVE.scope));
   const fromApp = new Set((S.history || []).filter((h) => !h.action || h.action === 'listed' || h.action === 'relisted').map((h) => +h.listingId));
   const q = LIVE.q.trim().toLowerCase();
-  const items = (LIVE.items || []).filter((i) => searchHit(q, i.title, i.sku, i.listingId, i.nickname));
+  const items = (LIVE.items || []).filter((i) => inCat(i.categoryNumber) && searchHit(q, i.title, i.sku, i.listingId, i.nickname));
   const showAcc = LIVE.scope === 'all' && accs.length > 1;
   const total = items.reduce((s, i) => s + (i.buyNow || i.maxBid || i.start) * (i.quantity || 1), 0);
   const sel = items.filter((i) => LIVE.selected.has(i.listingId));
@@ -2590,6 +2625,7 @@ function renderLive() {
         <option value="all" ${LIVE.scope === 'all' ? 'selected' : ''}>All accounts</option>
         ${accs.map((a) => `<option value="${a.id}" ${a.id === LIVE.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
       </select>
+      ${catHtml}
       <button class="btn" id="liveRefresh" ${LIVE.loading ? 'disabled' : ''}>${LIVE.loading ? 'Loading…' : 'Refresh'}</button>
     </div>
     ${
@@ -2641,6 +2677,7 @@ function renderLive() {
     }`;
 
   $('#liveAcc').onchange = (e) => ((LIVE.scope = e.target.value), loadLive());
+  bindCat(renderLive);
   $('#liveRefresh').onclick = () => loadLive();
   bindSearch('liveQ', (v) => (LIVE.q = v), renderLive);
   $$('[data-url]').forEach((a) => (a.onclick = (e) => (e.preventDefault(), api.openExternal(a.dataset.url))));
@@ -2666,9 +2703,12 @@ function renderLive() {
 // The price a drop applies to: Buy Now when there is one, else the auction start price.
 const dropField = (i) => (i.buyNow ? 'BuyNowPrice' : 'StartPrice');
 const currentPrice = (i) => i.buyNow || i.start || 0;
-// Drop by pct. "none" keeps cents; the others give whole dollars (ending in 0: 185 → 180 down / 190 up).
-function droppedPrice(price, pct, round) {
-  const p = price * (1 - pct / 100);
+// Last drop mode and amounts used this session (Edit price remembers them).
+const DP = { mode: 'pct', pct: 10, usd: 10 };
+const DP_OPTS = { pct: [5, 10, 15, 20, 25], usd: [5, 10, 20, 50] };
+// Drop by pct or by flat $. "none" keeps cents; the others give whole dollars (ending in 0: 185 → 180 down / 190 up).
+function droppedPrice(price, mode, amount, round) {
+  const p = mode === 'usd' ? price - amount : price * (1 - amount / 100);
   if (round === 'down') return Math.floor(p / 10) * 10;
   if (round === 'up') return Math.ceil(p / 10) * 10;
   if (round === 'nearest') return Math.round(p);
@@ -2676,7 +2716,8 @@ function droppedPrice(price, pct, round) {
 }
 
 function dropPrices(list) {
-  let pct = 10;
+  let mode = DP.mode;
+  const amt = () => (mode === 'usd' ? DP.usd : DP.pct);
   let round = 'none';
   // Listings with a lowest exact match (Live → 🔎 Lowest match) can be priced against it in one click.
   const lowest = (i) => LIVE.match?.[i.listingId]?.best?.price;
@@ -2687,8 +2728,8 @@ function dropPrices(list) {
     <div class="dp-field">
       <span class="dp-label">Drop by</span>
       <div class="dp-pct">
-        <div class="seg" id="dpQuick">${[5, 10, 15, 20, 25].map((n) => `<button data-p="${n}" class="${n === pct ? 'on' : ''}">${n}%</button>`).join('')}</div>
-        <div class="dp-custom"><input id="dpPct" type="number" min="1" max="90" step="1" value="${pct}" /><span>%</span></div>
+        <div class="seg" id="dpMode"><button data-m="pct" class="${mode === 'pct' ? 'on' : ''}">%</button><button data-m="usd" class="${mode === 'usd' ? 'on' : ''}">$</button></div>
+        <span id="dpAmt" class="dp-amt"></span>
       </div>
     </div>
     <div class="dp-field">
@@ -2714,12 +2755,13 @@ function dropPrices(list) {
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Update prices</button></div>`);
   // Prices typed straight into a row win over the % (any price, up or down). Changing the % or
   // rounding recalculates every row, typed ones included.
+  card.classList.add('dp-wide');
   let typed = {};
   const plan = () =>
     list.map((i) => {
       const from = currentPrice(i);
       const own = typed[i.listingId];
-      const to = own != null ? Math.round(own * 100) / 100 : droppedPrice(from, pct, round);
+      const to = own != null ? Math.round(own * 100) / 100 : droppedPrice(from, mode, amt(), round);
       return { i, from, to, own: own != null, ok: to >= 0.5 && (own != null ? to !== from : to < from) };
     });
   const updateGo = () => {
@@ -2766,18 +2808,32 @@ function dropPrices(list) {
     $('#dpEg', card).textContent = { none: 'Exact, cents kept, e.g. $185.90', nearest: 'e.g. $185.90 → $186', down: 'e.g. $185 → $180', up: 'e.g. $185 → $190' }[round];
     updateGo();
   };
-  preview();
-  $('#dpPct', card).oninput = (e) => {
-    pct = Math.min(90, Math.max(0, +e.target.value || 0));
-    $$('#dpQuick button', card).forEach((x) => x.classList.toggle('on', +x.dataset.p === pct));
+  // Quick buttons and the custom box follow the mode: % (5–25 presets, 1–90) or $ (5/10/20/50, 0.5–9999).
+  const setAmt = (v, fromInput) => {
+    v = mode === 'usd' ? Math.min(9999, Math.max(0, v)) : Math.min(90, Math.max(0, v));
+    if (mode === 'usd') DP.usd = v;
+    else DP.pct = v;
+    $$('#dpQuick button', card).forEach((x) => x.classList.toggle('on', +x.dataset.p === v));
+    if (!fromInput) $('#dpPct', card).value = v;
     preview();
   };
-  $$('#dpQuick button', card).forEach(
+  const paintAmt = () => {
+    const v = amt();
+    const usd = mode === 'usd';
+    $('#dpAmt', card).innerHTML = `<div class="seg" id="dpQuick">${DP_OPTS[mode].map((n) => `<button data-p="${n}" class="${n === v ? 'on' : ''}">${usd ? `$${n}` : `${n}%`}</button>`).join('')}</div>
+      <div class="dp-custom">${usd ? '<span>$</span>' : ''}<input id="dpPct" type="number" min="${usd ? 0.5 : 1}" max="${usd ? 9999 : 90}" step="${usd ? 0.5 : 1}" value="${v}" />${usd ? '' : '<span>%</span>'}</div>`;
+    $$('#dpQuick button', card).forEach((b) => (b.onclick = () => setAmt(+b.dataset.p)));
+    $('#dpPct', card).oninput = (e) => setAmt(+e.target.value || 0, true);
+  };
+  paintAmt();
+  preview();
+  $$('#dpMode button', card).forEach(
     (b) =>
       (b.onclick = () => {
-        pct = +b.dataset.p;
-        $('#dpPct', card).value = pct;
-        $$('#dpQuick button', card).forEach((x) => x.classList.toggle('on', x === b));
+        if (b.dataset.m === mode) return;
+        mode = DP.mode = b.dataset.m;
+        $$('#dpMode button', card).forEach((x) => x.classList.toggle('on', x === b));
+        paintAmt();
         preview();
       }),
   );
@@ -3482,11 +3538,13 @@ function leaveFeedback(sale) {
 function renderSold() {
   const accs = envAccounts();
   SOLD.scope = pickScope(SOLD.scope);
+  const catHtml = catSelect(scopeIds(SOLD.scope));
   const cutoff = Date.now() - SOLD.days * 86400000;
   // Your courier cost (Settings) comes off every sale that ships (not pickups).
   const courier = +S.courierCost || 0;
   const items = (SOLD.items || [])
     .filter((i) => !i.soldDate || new Date(i.soldDate) >= cutoff)
+    .filter((i) => inCat(i.categoryNumber))
     .filter((i) => searchHit(SOLD.q, i.title, i.buyer, i.listingId, i.purchaseId, i.nickname, ...(i.parcels || []).map((p) => p.ref)))
     .map((i) => {
       const post = i.pickup ? 0 : courier;
@@ -3510,6 +3568,7 @@ function renderSold() {
         <option value="all" ${SOLD.scope === 'all' ? 'selected' : ''}>All accounts</option>
         ${accs.map((a) => `<option value="${a.id}" ${a.id === SOLD.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
       </select>
+      ${catHtml}
       <button class="btn" id="soldRefresh" ${SOLD.loading ? 'disabled' : ''}>${SOLD.loading ? 'Loading…' : 'Refresh'}</button>
       <button class="btn" id="soldCourier" title="Open Trade Me's Book a courier page">📦 Book a courier</button>
       ${single ? `<div class="seg" id="soldMode"><button data-m="list" class="${mode === 'list' ? 'on' : ''}">Sales list</button><button data-m="page" class="${mode === 'page' ? 'on' : ''}">Trade Me page</button></div>` : ''}
@@ -3582,6 +3641,7 @@ function renderSold() {
     SOLD.scope = e.target.value;
     loadSold();
   };
+  bindCat(renderSold);
   $('#soldRefresh').onclick = () => loadSold();
   $$('#soldDays button').forEach((b) => (b.onclick = () => ((SOLD.days = +b.dataset.d), renderSold())));
   $$('#soldMode button').forEach((b) => (b.onclick = () => ((SOLD.view[SOLD.scope] = b.dataset.m), renderSold())));
@@ -3649,7 +3709,9 @@ function renderQuestions() {
     Q.accountId = accs.some((a) => a.id === S.defaultAccountId) ? S.defaultAccountId : accs[0]?.id || null;
     Q.data = null;
   }
-  const all = Q.data || [];
+  const catHtml = catSelect([Q.accountId].filter(Boolean));
+  // Questions carry a category only through their listing (SellingItems); listings without one are hidden while a category is picked.
+  const all = (Q.data || []).filter((l) => inCat(l.categoryNumber));
   const totalUn = all.reduce((s, l) => s + unansweredOf(l), 0);
   // API listings first (filtered), then newer-platform listings whose Q&A only shows on Trade Me's page.
   const apiShown = all
@@ -3685,6 +3747,7 @@ function renderQuestions() {
     <h1>Questions</h1>
     <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
       <select id="qAcc" style="width:auto;min-width:200px">${accs.map((a) => `<option value="${a.id}" ${a.id === Q.accountId ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('') || '<option>No accounts</option>'}</select>
+      ${catHtml}
       <button class="btn" id="qRefresh" ${Q.loading || !Q.accountId ? 'disabled' : ''}>${Q.loading ? 'Loading…' : 'Refresh'}</button>
       <div class="seg" id="qFilter" style="margin-left:auto">
         <button data-f="unanswered" class="${Q.filter === 'unanswered' ? 'on' : ''}">Unanswered${totalUn ? ` (${totalUn})` : ''}</button>
@@ -3713,6 +3776,7 @@ function renderQuestions() {
     Q.data = null;
     loadQuestions();
   };
+  bindCat(renderQuestions);
   $('#qRefresh').onclick = () => loadQuestions();
   $$('#qFilter button').forEach((b) => (b.onclick = () => ((Q.filter = b.dataset.f), renderQuestions())));
   $('#qSeeAll')?.addEventListener('click', (e) => (e.preventDefault(), (Q.filter = 'all'), renderQuestions()));
@@ -4100,10 +4164,11 @@ function renderAnalytics() {
   const L = listingLineage(history);
   const courier = +S.courierCost || 0;
   const showAcc = AN.scope === 'all' && accs.length > 1;
+  const catHtml = catSelect(scopeIds(AN.scope));
 
   // Each sale with its listing's story.
   const sales = (AN.sales || [])
-    .filter((s) => inPeriod(s.soldDate))
+    .filter((s) => inPeriod(s.soldDate) && inCat(s.categoryNumber))
     .map((s) => {
       const st = L.story(s.listingId, s);
       const unit = (s.subtotal || 0) / (s.qty || 1);
@@ -4124,6 +4189,7 @@ function renderAnalytics() {
 
   // Live now, oldest first (age from first listed).
   const live = (AN.live || [])
+    .filter((i) => inCat(i.categoryNumber))
     .map((i) => {
       const st = L.story(i.listingId, { listedDate: i.startDate, buyNow: i.buyNow });
       return { ...i, ...st, age: st.firstAt ? now - new Date(st.firstAt) : null, price: i.buyNow || i.start || 0 };
@@ -4195,6 +4261,7 @@ function renderAnalytics() {
         <option value="all" ${AN.scope === 'all' ? 'selected' : ''}>All accounts</option>
         ${accs.map((a) => `<option value="${a.id}" ${a.id === AN.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
       </select>
+      ${catHtml}
       <button class="btn" id="anRefresh" ${AN.loading ? 'disabled' : ''}>${AN.loading ? 'Loading…' : 'Refresh'}</button>
       ${!AN.fresh ? '<span class="hint" style="margin:0;color:var(--red)">Couldn\'t reach Trade Me: showing saved sales</span>' : ''}
       <div class="seg" id="anDays" style="margin-left:auto">${[[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year'], [0, 'All time']].map(([d, l]) => `<button data-d="${d}" class="${AN.days === d ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -4307,6 +4374,7 @@ function renderAnalytics() {
     }`;
 
   $('#anAcc').onchange = (e) => ((AN.scope = e.target.value), loadAnalytics());
+  bindCat(renderAnalytics);
   $('#anRefresh').onclick = loadAnalytics;
   $$('#anDays button').forEach((b) => (b.onclick = () => ((AN.days = +b.dataset.d), renderAnalytics())));
   $$('[data-url]', view).forEach((a) => (a.onclick = (e) => (e.preventDefault(), api.openExternal(a.dataset.url))));

@@ -34,7 +34,7 @@ async function closedIds(query) {
 }
 
 async function listingJson(id) {
-  const res = await fetch(`https://api.trademe.co.nz/v1/listings/${id}.json`, {
+  const res = await fetch(`https://api.trademe.co.nz/v1/listings/${id}.json?increment_view_count=false`, {
     headers: { Referer: 'https://www.trademe.co.nz/', 'User-Agent': UA, Accept: 'application/json' },
   });
   if (!res.ok) return null;
