@@ -25,7 +25,11 @@ const RULES = `You write one short positive feedback comment for a buyer on Trad
 - Under 80 characters. Very general: thank them, say it was a pleasure or a good sale.
 - No names, prices, product details or emoji, unless the seller's style asks for them.
 - Vary the wording. Don't repeat any of the comments listed as already used.
+- No em dashes or en dashes. Use a comma or full stop instead.
 - Reply with the comment only: no quotes, no label.`;
+
+// Em and en dashes read as AI-written, so they come out of every comment (AI or typed) as a comma.
+const noDashes = (t) => t.replace(/\s*[\u2014\u2013]\s*/g, ', ').replace(/,\s*([,.!?])/g, '$1').replace(/^,\s*|,\s*$/g, '').trim();
 
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 // Trade Me dates come back as "/Date(ms)/" in JSON.
@@ -54,7 +58,7 @@ async function writeComment(style, recent) {
       }),
     });
     const j = await res.json().catch(() => ({}));
-    const text = String(j.choices?.[0]?.message?.content || '').trim().replace(/^["'“]|["'”]$/g, '');
+    const text = noDashes(String(j.choices?.[0]?.message?.content || '').trim().replace(/^["'“]|["'”]$/g, ''));
     if (res.ok && text && text.length <= AUTO_MAX && !text.includes('\n')) return { text, ai: true };
   } catch {
     /* fall through to the built-in list */
@@ -100,7 +104,7 @@ async function attempt(tm, acc, item, text, prevTries) {
 
 // Manual: the seller's own text, posted now. Refuses if this sale already has feedback from us.
 async function leave({ tm, acc, item, text }) {
-  const t = String(text || '').trim();
+  const t = noDashes(String(text || ''));
   if (!t) throw new Error('Write a comment first.');
   if (t.length > TM_MAX) throw new Error(`Trade Me allows ${TM_MAX} characters. This is ${t.length}.`);
   const rec = (store.load().feedback?.log || []).find((e) => String(e.purchaseId) === String(item.PurchaseId));

@@ -3281,7 +3281,7 @@ function withdrawListing(item) {
     <h3>Withdraw this listing?</h3>
     <div class="hero">${item.picture ? `<img src="${esc(item.picture)}" />` : ''}<div><b>${esc(item.title)}</b><br/><small style="color:var(--muted)">#${item.listingId} · ${esc(item.nickname)}</small></div></div>
     <div class="seg" id="wdType" style="margin:0 0 16px"><button data-t="0" class="on">Didn't sell</button><button data-t="1">Sold elsewhere</button></div>
-    <label class="f" id="wdReasonWrap">Reason (optional)<input id="wdReason" maxlength="255" placeholder="e.g. No longer available" /></label>
+    <label class="f" id="wdReasonWrap">Reason (optional)<input id="wdReason" maxlength="255" value="No longer selling" /></label>
     <label class="f hidden" id="wdPriceWrap">Sale price $ (optional)<input id="wdPrice" type="number" min="0" step="0.01" /></label>
     <p class="hint">It comes off Trade Me straight away. This can't be undone.</p>
     <p class="hint" id="wdMsg" style="color:var(--red)"></p>
@@ -4074,7 +4074,7 @@ const H_ACTIONS = {
   'account-added': { label: 'Account added', group: 'accounts', tone: '' },
   'account-removed': { label: 'Account removed', group: 'accounts', tone: 'red' },
 };
-const H_FILTERS = [['all', 'All'], ['listed', 'Listed'], ['price', 'Prices'], ['edited', 'Edits'], ['withdrawn', 'Withdrawn'], ['relisted', 'Relisted'], ['archived', 'Archived'], ['answered', 'Questions'], ['accounts', 'Accounts']];
+const H_FILTERS = [['all', 'All'], ['listed', 'Listed'], ['price', 'Prices'], ['edited', 'Edits'], ['withdrawn', 'Withdrawn'], ['relisted', 'Relisted'], ['archived', 'Archived'], ['answered', 'Questions'], ['feedback', 'Feedback'], ['accounts', 'Accounts']];
 const H = { filter: 'all', q: '' };
 /* ---------- ANALYTICS ---------- */
 // Sales and listing stats from three sources: History (when each item was first listed through the app,
