@@ -2645,7 +2645,7 @@ function renderLive() {
               !items.length
                 ? `<div class="empty">${q ? 'Nothing matches that filter.' : 'Nothing for sale right now.'}</div>`
                 : `<div class="rl-table sold-table live-table ${showAcc ? 'with-acc' : ''}">
-                    <div class="sold-row rl-head"><input type="checkbox" id="liveAll" ${sel.length && sel.length === items.length ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Source</span><span>Buy Now</span><span title="Quantity listed">Qty</span><span title="Cheapest exact match on Trade Me (🔎 Lowest match)">Lowest</span><span>Bids</span><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span><span>Ends in</span><span></span></div>
+                    <div class="sold-row rl-head"><input type="checkbox" id="liveAll" ${sel.length && sel.length === items.length ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Source</span><span>Buy Now</span><span title="Quantity listed">Qty</span><span title="Cheapest exact match on Trade Me (🔎 Lowest match)">Lowest</span><span title="Highest offer so far">Offers</span><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span><span>Ends in</span><span></span></div>
                     ${items
                       .map(
                         (i) => `<div class="sold-row">
@@ -2657,7 +2657,7 @@ function renderLive() {
                           <span class="rl-num">${i.buyNow ? dollars(i.buyNow) : '—'}</span>
                           <span class="rl-num ${i.quantity > 1 ? '' : 'rl-muted'}" ${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `title="${i.remaining} left of ${i.quantity} listed"` : ''}>${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `${i.remaining}<small class="rl-muted">/${i.quantity}</small>` : i.quantity ?? 1}</span>
                           <span class="rl-num">${liveMatchCell(i)}</span>
-                          <span class="rl-muted">${i.bids ? `${i.bids} · ${dollars(i.maxBid)}` : i.buyNow && !i.start ? '' : `from ${dollars(i.start)}`}</span>
+                          <span class="rl-muted">${i.bids ? dollars(i.maxBid) : ''}</span>
                           <span class="rl-num ${i.views ? '' : 'rl-muted'}">${i.views ?? 0}</span>
                           <span class="rl-num ${i.watchers ? 'watch-num' : 'rl-muted'}">${i.watchers ?? 0}</span>
                           <span class="rl-muted">${i.endDate ? endsIn(i.endDate) : ''}</span>
