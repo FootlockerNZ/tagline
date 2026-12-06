@@ -2358,8 +2358,10 @@ function renderRelist() {
   const archived = Object.values(archive)
     .filter((x) => acc && x.env === acc.env && +x.memberId === +acc.memberId)
     .sort((a, b) => (b.archivedAt || '').localeCompare(a.archivedAt || ''));
-  const arch = R.showArchived;
-  const items = (arch ? archived : (R.items || []).filter((i) => !archive[i.listingId] && (!i.endDate || new Date(i.endDate) >= cutoff))).filter((i) =>
+  const arch = R.tab === 'archived', wd = R.tab === 'withdrawn';
+  const live = (R.items || []).filter((i) => !archive[i.listingId] && (!i.endDate || new Date(i.endDate) >= cutoff));
+  const wdCount = live.filter((i) => i.withdrawnAt).length;
+  const items = (arch ? archived : live.filter((i) => !!i.withdrawnAt === wd)).filter((i) =>
     searchHit(R.q, i.title, i.listingId, i.sku) && inCat(i.categoryNumber),
   );
   const pending = arch ? items : items.filter((i) => !R.results[i.listingId]?.ok);
@@ -2369,9 +2371,9 @@ function renderRelist() {
     <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
       <select id="rlAcc" style="width:auto;min-width:200px">${accs.map((a) => `<option value="${a.id}" ${a.id === R.accountId ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('') || '<option>No accounts</option>'}</select>
       ${catHtml}
-      <div class="seg" id="rlView"><button data-v="0" class="${arch ? '' : 'on'}">Unsold</button><button data-v="1" class="${arch ? 'on' : ''}">Archived (${archived.length})</button></div>
+      <div class="seg" id="rlView">${[['unsold', 'Unsold'], ['withdrawn', `Withdrawn${R.items ? ` (${wdCount})` : ''}`], ['archived', `Archived (${archived.length})`]].map(([v, l]) => `<button data-v="${v}" class="${(R.tab || 'unsold') === v ? 'on' : ''}">${l}</button>`).join('')}</div>
       <button class="btn" id="rlRefresh" ${R.loading || !R.accountId || arch ? 'disabled' : ''}>${R.loading ? 'Loading…' : 'Refresh'}</button>
-      <span class="hint" style="margin:0">${arch ? `${items.length} archived · ${sel.length} selected` : R.items ? `${items.length} unsold · ${sel.length} selected` : ''}</span>
+      <span class="hint" style="margin:0">${arch || R.items ? `${items.length} ${arch ? 'archived' : wd ? 'withdrawn' : 'unsold'} · ${sel.length} selected` : ''}</span>
       <select id="rlDays" style="width:auto;margin-left:auto" title="Trade Me only keeps unsold listings for 45 days" ${arch ? 'hidden' : ''}>
         ${[7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${R.days === d ? 'selected' : ''}>Ended in last ${d} days</option>`).join('')}
       </select>
@@ -2383,7 +2385,7 @@ function renderRelist() {
         : !R.items && !arch
           ? `<div class="empty">${R.loading ? '<div class="spinner" style="margin:auto"></div>' : 'Pick an account and hit Refresh.'}</div>`
           : !items.length
-            ? `<div class="empty">${arch ? 'Nothing archived. Archive listings you never want relisted.' : 'Nothing to relist. Everything has sold or been relisted.'}</div>`
+            ? `<div class="empty">${arch ? 'Nothing archived. Archive listings you never want relisted.' : wd ? 'No withdrawn listings to relist. Ones you withdraw from Live show up here.' : 'Nothing to relist. Everything has sold or been relisted.'}</div>`
             : `<div class="rl-table">
                 <label class="rl-row rl-head"><input type="checkbox" id="rlAll" ${pending.length && sel.length === pending.length ? 'checked' : ''}/><span></span><span>Listing</span><span>Price</span><span>Ended</span><span>Status</span></label>
                 ${items
@@ -2395,7 +2397,9 @@ function renderRelist() {
                         : `<span class="rl-err" title="${esc(res.error)}">${esc(res.error)}</span>`
                       : R.running && R.selected.has(i.listingId)
                         ? '<span class="rl-wait">Queued</span>'
-                        : '';
+                        : i.withdrawnAt
+                          ? `<span class="rl-muted" title="${esc(i.withdrawnReason)}">Withdrawn${i.withdrawnReason ? `: ${esc(i.withdrawnReason)}` : ''}</span>`
+                          : '';
                     return `<label class="rl-row ${res?.ok ? 'done' : ''}">
                       <input type="checkbox" data-id="${i.listingId}" ${res?.ok ? 'disabled' : R.selected.has(i.listingId) ? 'checked' : ''}/>
                       ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
@@ -2422,10 +2426,10 @@ function renderRelist() {
   $$('#rlView button').forEach(
     (b) =>
       (b.onclick = () => {
-        R.showArchived = b.dataset.v === '1';
+        R.tab = b.dataset.v;
         R.selected.clear();
         renderRelist();
-        if (!R.showArchived && !R.items && !R.loading && R.accountId) loadRelist();
+        if (R.tab !== 'archived' && !R.items && !R.loading && R.accountId) loadRelist();
       }),
   );
   const setArchived = async (rows, on) => {
@@ -2645,7 +2649,7 @@ function renderLive() {
               !items.length
                 ? `<div class="empty">${q ? 'Nothing matches that filter.' : 'Nothing for sale right now.'}</div>`
                 : `<div class="rl-table sold-table live-table ${showAcc ? 'with-acc' : ''}">
-                    <div class="sold-row rl-head"><input type="checkbox" id="liveAll" ${sel.length && sel.length === items.length ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Source</span><span>Buy Now</span><span title="Quantity listed">Qty</span><span title="Cheapest exact match on Trade Me (🔎 Lowest match)">Lowest</span><span title="Highest offer so far">Offers</span><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span><span>Ends in</span><span></span></div>
+                    <div class="sold-row rl-head"><input type="checkbox" id="liveAll" ${sel.length && sel.length === items.length ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Source</span><span>Buy Now</span><span title="Quantity listed">Qty</span><span title="Cheapest exact match on Trade Me (🔎 Lowest match)">Lowest</span><span title="Highest offer waiting for your answer, or the highest bid">Offers</span><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span><span>Ends in</span><span></span></div>
                     ${items
                       .map(
                         (i) => `<div class="sold-row">
@@ -2657,7 +2661,11 @@ function renderLive() {
                           <span class="rl-num">${i.buyNow ? dollars(i.buyNow) : '—'}</span>
                           <span class="rl-num ${i.quantity > 1 ? '' : 'rl-muted'}" ${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `title="${i.remaining} left of ${i.quantity} listed"` : ''}>${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `${i.remaining}<small class="rl-muted">/${i.quantity}</small>` : i.quantity ?? 1}</span>
                           <span class="rl-num">${liveMatchCell(i)}</span>
-                          <span class="rl-muted">${i.bids ? dollars(i.maxBid) : ''}</span>
+                          ${
+                            i.offer
+                              ? `<span class="rl-num offer-num" title="${i.offers > 1 ? `${i.offers} offers waiting, highest shown` : 'Offer waiting for your answer'}${i.offerExpires ? `. Expires in ${endsIn(i.offerExpires)}` : ''}">${dollars(i.offer)}${i.offers > 1 ? `<small class="rl-muted"> ·${i.offers}</small>` : ''}</span>`
+                              : `<span class="rl-muted" ${i.bids ? 'title="Highest bid"' : ''}>${i.bids ? dollars(i.maxBid) : ''}</span>`
+                          }
                           <span class="rl-num ${i.views ? '' : 'rl-muted'}">${i.views ?? 0}</span>
                           <span class="rl-num ${i.watchers ? 'watch-num' : 'rl-muted'}">${i.watchers ?? 0}</span>
                           <span class="rl-muted">${i.endDate ? endsIn(i.endDate) : ''}</span>
@@ -3472,6 +3480,8 @@ function soldMenu(btn, sale) {
 // Shipping column: NZ Post's latest update (click for full tracking), or where the parcel is up to without one.
 function shipCell(i) {
   if (i.parcels?.length) return trackButton(i);
+  // Buyer picked shipping and nothing's booked yet: the cell books the courier.
+  if (i.purchaseId && !i.pickup && !i.booked) return `<button class="trk-cell trk-link trk-go" data-book="${i.purchaseId}" title="Book a courier for this sale on Trade Me">📦 Book courier</button>`;
   const text = i.pickup ? 'Pickup' : i.booked ? 'Courier booked' : 'Not booked';
   return `<span class="trk-cell trk-wait">${text}</span>`;
 }
@@ -3635,6 +3645,7 @@ function renderSold() {
   const saleBy = (pid) => (SOLD.items || []).find((i) => String(i.purchaseId || i.listingId) === pid);
   $$('[data-smenu]').forEach((b) => (b.onclick = (e) => (e.stopPropagation(), soldMenu(b, saleBy(b.dataset.smenu)))));
   $$('[data-track]').forEach((b) => (b.onclick = () => showTracking(saleBy(b.dataset.track))));
+  $$('[data-book]').forEach((b) => (b.onclick = (e) => (e.stopPropagation(), bookCourier(saleBy(b.dataset.book)))));
   bindSearch('soldQ', (v) => (SOLD.q = v), renderSold);
   $('#soldCourier').onclick = () => bookCourierGeneral(SOLD.scope);
   $('#soldAcc').onchange = (e) => {

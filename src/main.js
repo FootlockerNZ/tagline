@@ -299,6 +299,9 @@ const tmDate = (d) => {
 };
 handle('relist:list', async (accountId) => {
   const acc = account(accountId);
+  // Listings withdrawn from Tagline (not sold elsewhere) go on Relist's Withdrawn tab.
+  const withdrawn = new Map();
+  for (const h of store.load().history || []) if (h.action === 'withdrawn' && h.env === acc.env && !withdrawn.has(+h.listingId)) withdrawn.set(+h.listingId, h);
   const out = [];
   for (let page = 1; page <= 20; page++) {
     const r = await tm.api(acc, 'GET', `/v1/MyTradeMe/UnsoldItems/ItemsICanRelist.json?page=${page}&rows=200&photo_size=List`);
@@ -313,6 +316,7 @@ handle('relist:list', async (accountId) => {
         categoryNumber: i.Category || '',
         picture: i.PictureHref || '',
         url: tm.listingUrl(acc.env, i.ListingId),
+        ...(withdrawn.has(+i.ListingId) ? { withdrawnAt: withdrawn.get(+i.ListingId).at, withdrawnReason: withdrawn.get(+i.ListingId).detail || '' } : {}),
       });
     }
     if (!r.List?.length || page * (r.PageSize || 200) >= r.TotalCount) break;
@@ -455,8 +459,29 @@ const liveFor = async (id) => {
     }
     if (!r.List?.length || page * (r.PageSize || 200) >= r.TotalCount) break;
   }
+  await attachOffers(acc, out);
   return out;
 };
+// Buyers' Make an Offer offers aren't in SellingItems: each listing's /Offers holds them (undocumented,
+// but it's what the Trade Me site uses). Only offers still waiting on you (CREATED, from the buyer, not
+// expired) count. A few at a time to stay inside the rate limit; a failed lookup just shows no offer.
+async function attachOffers(acc, items) {
+  const queue = [...items];
+  const worker = async () => {
+    for (let i; (i = queue.shift()); ) {
+      try {
+        const r = await tm.api(acc, 'GET', `/v1/Listings/${i.listingId}/Offers.json`);
+        const open = (r.List || []).filter((o) => o.Status === 'CREATED' && !o.IsCounterOffer && !(tmDate(o.ExpireDate) < new Date().toISOString()));
+        if (!open.length) continue;
+        const best = open.reduce((a, b) => (b.OfferPrice > a.OfferPrice ? b : a));
+        i.offers = open.length;
+        i.offer = best.OfferPrice;
+        i.offerExpires = tmDate(best.ExpireDate);
+      } catch {}
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+}
 handle('live:list', async (accountIds) => {
   const out = [];
   for (const id of accountIds) out.push(...(await liveFor(id)));

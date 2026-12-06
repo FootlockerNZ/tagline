@@ -414,6 +414,7 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .live-table .sold-row { grid-template-columns: 22px 52px minmax(0, 1fr) 80px 90px 44px 100px 100px 56px 70px 80px 32px; }
 .live-table.with-acc .sold-row { grid-template-columns: 22px 52px minmax(0, 1fr) 110px 80px 90px 44px 100px 100px 56px 70px 80px 32px; }
 .watch-num { color: var(--lavender); font-weight: 600; }
+.offer-num { color: var(--green); font-weight: 600; }
 .sold-stats.five { grid-template-columns: repeat(5, 1fr); }
 /* Drop price modal */
 .dp-field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
