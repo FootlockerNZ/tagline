@@ -4470,7 +4470,7 @@ const flush = debounce(async () => {
 }, 400);
 
 const SET_TABS = [['trademe', 'Trade Me'], ['ai', 'AI'], ['integrations', 'Integrations'], ['general', 'General']];
-const SET_CARDS = { trademe: ['Accounts', 'Trade Me API'], ai: ['Total AI spend', 'AI photos'], integrations: ['Product lookup', 'Discord', 'Auto feedback'], general: ['Your costs', 'Startup', 'Desktop notifications', 'Lowest match', 'Backup', 'Updates'] };
+const SET_CARDS = { trademe: ['Accounts', 'Trade Me API'], ai: ['Total AI spend', 'AI photos'], integrations: ['Product lookup', 'Discord', 'Auto feedback', 'Buyer emails'], general: ['Your costs', 'Startup', 'Desktop notifications', 'Lowest match', 'Backup', 'Updates'] };
 const G_DEFAULTS = { startTab: 'new', startOnLogin: false, checkUpdates: true, notify: { sales: true, questions: true }, pollMins: 3, refreshMins: 10, usdNzd: 1.7, lowestOldDays: 3, lowestKeepDays: 30 };
 const G = () => ({ ...G_DEFAULTS, ...(S?.general || {}) });
 const nzd = (usd) => usd * (+G().usdNzd || 1.7);
@@ -4481,6 +4481,73 @@ const fbStatusText = (f) => {
   const failed = f.weekFailed ? ` · ${f.weekFailed} failed (retried up to 3 times)` : '';
   return `${last}<br>Left in the past 7 days: ${f.week || 0}${failed}`;
 };
+// Buyer emails card. Tokens are filled with sample data for the live preview, the same way src/mailer.js does.
+const GM_REDIRECT = 'http://localhost/gmail-callback'; // register this exact URI on the Google OAuth client (see src/main.js)
+const gmRender = (tpl, vars) => String(tpl || '').replace(/\{(\w+)\}/g, (_, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : ''));
+const gmVars = (seller) => ({
+  buyer: 'Sam',
+  item: 'Example sneakers',
+  tracking: '00794210393023352342',
+  trackingUrl: 'https://www.nzpost.co.nz/tracking/00794210393023352342',
+  courier: 'NZ Post',
+  pickup: new Date().getHours() < 12 ? 'today or tomorrow' : 'tomorrow',
+  seller: seller || 'Your shop',
+});
+const gmWhen = (at) => new Date(at).toLocaleString('en-NZ', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+// Summary under the card: last send, 7-day counts, and the newest log lines (no buyer addresses).
+const gmStatusText = (g) => {
+  const last = (g.log || []).find((e) => e.ok);
+  const counts = `Past 7 days: ${g.week || 0} sent, ${g.weekSkipped || 0} skipped${g.weekFailed ? `, ${g.weekFailed} failed` : ''}.`;
+  const lines = (g.log || []).slice(0, 5).map((e) => {
+    const what = e.ok ? 'sent' : e.pending ? 'sending' : e.skipped ? `skipped (${esc(e.reason)})` : `failed${e.error ? `: ${esc(e.error)}` : ''}`;
+    return `<div style="margin-top:2px">${gmWhen(e.at)} · ${esc(e.title || 'Sale')} · ${what}</div>`;
+  });
+  return `${last ? `Last sent: ${esc(last.title)} at ${gmWhen(last.at)}` : 'Nothing sent yet.'}<br>${counts}${lines.length ? `<div style="margin-top:8px">${lines.join('')}</div>` : ''}`;
+};
+// One Trade Me account: connect/test/disconnect, and its own subject and body with the live preview.
+function gmailAccountHtml(a) {
+  const head = `<b>${esc(a.nickname)}</b>`;
+  if (a.env !== 'production') return `<div class="gm-acc">${head} <span class="hint" style="margin:0">Sandbox accounts don't send buyer emails.</span></div>`;
+  const L = S.gmail?.accounts?.[a.id];
+  if (!L) return `<div class="gm-acc"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${head}<button class="btn small" data-gm-connect="${a.id}" ${S.gmail?.clientId && S.gmail?.hasClientSecret ? '' : 'disabled'}>Connect Gmail</button><span class="hint" style="margin:0">Not connected.</span></div></div>`;
+  const vars = gmVars(a.nickname);
+  return `<div class="gm-acc">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${head}<span class="hint" style="margin:0">Sends from <b>${esc(L.email)}</b></span>
+      <button class="btn small" data-gm-test="${a.id}">Send test</button>
+      <button class="btn small danger" data-gm-disconnect="${a.id}">Disconnect</button></div>
+    <label class="f" style="margin-top:10px">Subject <input data-gm-subject="${a.id}" maxlength="200" spellcheck="false" value="${esc(L.subject)}" /></label>
+    <label class="f">Body <textarea data-gm-body="${a.id}" rows="8" spellcheck="false">${esc(L.body)}</textarea></label>
+    <p class="hint" style="margin:0 0 8px">Tokens: <code>{buyer}</code> <code>{item}</code> <code>{tracking}</code> <code>{trackingUrl}</code> <code>{courier}</code> <code>{pickup}</code> <code>{seller}</code>. <code>{pickup}</code> is "today or tomorrow" before noon, "tomorrow" after.</p>
+    <div class="gm-preview" style="border:1px solid var(--line, #ddd);border-radius:8px;padding:10px 12px">
+      <div class="hint" style="margin:0 0 4px">Preview</div>
+      <div><b data-gm-psubject="${a.id}">${esc(gmRender(L.subject, vars))}</b></div>
+      <div data-gm-pbody="${a.id}" style="white-space:pre-wrap;margin-top:6px">${esc(gmRender(L.body, vars))}</div>
+    </div>
+  </div>`;
+}
+// The whole card. Credentials and the auto switch are saved as they change; the wording is saved as you type.
+function gmailCardHtml() {
+  const g = S.gmail || {};
+  const ready = !!(g.clientId && g.hasClientSecret);
+  return `
+    <div class="card">
+      <h2>Buyer emails</h2>
+      <div class="row">
+        <label class="f">Google client ID <input id="gmClientId" spellcheck="false" value="${esc(g.clientId || '')}" placeholder="…apps.googleusercontent.com" /></label>
+        <label class="f">Google client secret <input id="gmClientSecret" type="password" spellcheck="false" autocomplete="off" placeholder="${g.hasClientSecret ? '•••••••• saved — paste to replace' : 'paste secret'}" /></label>
+      </div>
+      <ol class="hint" style="margin:6px 0 12px;padding-left:20px">
+        <li>In Google Cloud Console, create a project and enable the <b>Gmail API</b>.</li>
+        <li>OAuth consent screen: add the scope <code>https://www.googleapis.com/auth/gmail.send</code>. Google shows an "unverified app" warning for your own app; that's expected.</li>
+        <li>Credentials → Create OAuth client ID → type <b>Web application</b>, with this redirect URI: <code>${GM_REDIRECT}</code></li>
+        <li>Add your Gmail address as a test user, then click <b>Publish app</b> so the consent screen says <b>In production</b>. In "Testing", Google expires each connection after 7 days and buyer emails stop without warning.</li>
+      </ol>
+      <label class="ai-auto"><input type="checkbox" id="gmAuto" ${g.auto ? 'checked' : ''} /> <span><b>Email buyers automatically once a parcel has a tracking number</b><small>Only while NZ Post shows no scans for the parcel, so anything already sent through Trade Me is never emailed. Production accounts only, and only sales from after you switch it on.</small></span></label>
+      <p class="hint" id="gmStatus">${ready ? gmStatusText(g) : 'Add the Google client ID and secret above before connecting an account.'}</p>
+      <div class="list">${(S.accounts || []).map(gmailAccountHtml).join('') || '<p class="hint">Add a Trade Me account first.</p>'}</div>
+    </div>`;
+}
+
 function renderSettings() {
   const c = S.consumer[S.env];
   const fb = S.feedback || {};
@@ -4631,6 +4698,8 @@ function renderSettings() {
       </div>
       <p class="hint" id="fbStatus">${fbStatusText(fb)}</p>
     </div>
+
+    ${gmailCardHtml()}
 
     <div class="card">
       <h2>Updates</h2>
@@ -4843,6 +4912,72 @@ function renderSettings() {
   $('#fbStyle').onchange = async (e) => {
     S = await api.updateSettings({ feedback: { style: e.target.value.trim() } });
   };
+
+  // Buyer emails. Credentials and the auto switch save on change; connect, test and disconnect run the Gmail calls.
+  $('#gmClientId').onchange = async (e) => (S = await api.updateSettings({ gmail: { clientId: e.target.value.trim() } }));
+  $('#gmClientSecret').onchange = async (e) => {
+    const v = e.target.value.trim();
+    if (!v) return;
+    S = await api.updateSettings({ gmail: { clientSecret: v } });
+    renderSettings();
+  };
+  $('#gmAuto').onchange = async (e) => {
+    S = await api.updateSettings({ gmail: { auto: e.target.checked } });
+    renderSettings();
+  };
+  $$('[data-gm-connect]').forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    b.textContent = 'Opening Google…';
+    try {
+      S = await api.gmailConnect(b.dataset.gmConnect);
+      renderSettings();
+      toast(`Gmail connected: ${S.gmail?.accounts?.[b.dataset.gmConnect]?.email || ''}`);
+    } catch (err) {
+      toast(err.message);
+      b.disabled = false;
+      b.textContent = 'Connect Gmail';
+    }
+  }));
+  $$('[data-gm-disconnect]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('Disconnect this Gmail? Buyer emails for this Trade Me account stop until you connect again.')) return;
+    try {
+      S = await api.gmailDisconnect(b.dataset.gmDisconnect);
+      renderSettings();
+      toast('Gmail disconnected');
+    } catch (err) {
+      toast(err.message);
+    }
+  }));
+  $$('[data-gm-test]').forEach((b) => (b.onclick = async () => {
+    const label = b.textContent;
+    b.disabled = true;
+    b.textContent = 'Sending…';
+    try {
+      const r = await api.gmailTest(b.dataset.gmTest);
+      toast(`Test sent to ${r.to}`);
+    } catch (err) {
+      toast(err.message);
+    }
+    b.disabled = false;
+    b.textContent = label;
+  }));
+  // Wording: the preview redraws as you type; the save waits until you pause.
+  const gmPreviewFor = (id) => {
+    const acc = (S.accounts || []).find((a) => a.id === id);
+    const vars = gmVars(acc?.nickname);
+    $(`[data-gm-psubject="${id}"]`).textContent = gmRender($(`[data-gm-subject="${id}"]`).value, vars);
+    $(`[data-gm-pbody="${id}"]`).textContent = gmRender($(`[data-gm-body="${id}"]`).value, vars);
+  };
+  $$('[data-gm-subject], [data-gm-body]').forEach((el) => {
+    const id = el.dataset.gmSubject || el.dataset.gmBody;
+    const save = debounce(async () => {
+      S = await api.updateSettings({ gmail: { templates: { [id]: { subject: $(`[data-gm-subject="${id}"]`).value, body: $(`[data-gm-body="${id}"]`).value } } } });
+    }, 500);
+    el.oninput = () => {
+      gmPreviewFor(id);
+      save();
+    };
+  });
 
   api.appVersion().then((v) => $('#appVer') && ($('#appVer').textContent = v)).catch(() => {});
   $('#updCheck').onclick = async () => {

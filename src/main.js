@@ -10,6 +10,8 @@ const sku = require('./sku');
 const trace = require('./trace');
 const discord = require('./discord');
 const feedback = require('./feedback');
+const gmail = require('./gmail');
+const mailer = require('./mailer');
 const aiphoto = require('./aiphoto');
 const titlematch = require('./titlematch');
 
@@ -939,6 +941,12 @@ const pollDiscord = async () => {
   } catch (e) {
     console.warn('[feedback]', e.message);
   }
+  // Buyer emails on the same timer; nothing happens unless it's switched on and an account has Gmail connected.
+  try {
+    await mailer.run({ tm, accounts: store.load().accounts.map((a) => store.getAccount(a.id)).filter(Boolean), track: nzpostTrack });
+  } catch (e) {
+    console.warn('[buyer email]', e.message);
+  }
   polling = false;
 };
 handle('discord:poll', () => pollDiscord());
@@ -948,6 +956,56 @@ handle('feedback:generate', () => feedback.generate());
 handle('feedback:leave', ({ accountId, purchaseId, listingId, title, picture, text } = {}) =>
   feedback.leave({ tm, acc: account(accountId), item: { PurchaseId: purchaseId, ListingId: listingId, Title: title, picture }, text }),
 );
+
+// Buyer emails: Google's consent page in a popup, for one Trade Me account. Same shape as tm.login().
+// The redirect to localhost is caught before anything loads there, and its code is swapped for a refresh token.
+const GMAIL_REDIRECT = 'http://localhost/gmail-callback'; // register this exact URI on the Google OAuth client
+function gmailPopup(clientId) {
+  const partition = 'persist:gmail-' + require('crypto').randomUUID(); // fresh session per connect: any Google account can be picked
+  return new Promise((resolve, reject) => {
+    const popup = new BrowserWindow({ width: 520, height: 720, parent: win, modal: true, title: 'Connect Gmail', autoHideMenuBar: true, webPreferences: { partition } });
+    // Google refuses sign-in from embedded browsers, and Electron's user agent says so. Drop that part.
+    popup.webContents.setUserAgent(popup.webContents.getUserAgent().replace(/\s*Electron\/\S+/, ''));
+    let done = false;
+    const check = (url) => {
+      if (!url.startsWith(GMAIL_REDIRECT)) return false;
+      const q = new URL(url).searchParams;
+      done = true;
+      popup.destroy();
+      if (q.get('code')) resolve(q.get('code'));
+      else reject(new Error(q.get('error') === 'access_denied' ? 'Gmail connection was cancelled.' : `Google sign-in failed (${q.get('error') || 'no code'}).`));
+      return true;
+    };
+    popup.webContents.session.webRequest.onBeforeRequest({ urls: [GMAIL_REDIRECT + '*'] }, (d, cb) => {
+      cb({ cancel: true });
+      check(d.url);
+    });
+    popup.webContents.on('will-redirect', (e, url) => check(url) && e.preventDefault());
+    popup.webContents.on('will-navigate', (e, url) => check(url) && e.preventDefault());
+    popup.on('closed', () => !done && reject(new Error('Gmail connection was cancelled.')));
+    popup.loadURL(gmail.authUrl({ clientId, redirectUri: GMAIL_REDIRECT }));
+  });
+}
+// Connect: the popup, then the code becomes a refresh token for this account. Returns the Settings view.
+handle('gmail:connect', async (accountId) => {
+  const acc = account(accountId);
+  if (acc.env !== 'production') throw new Error('Buyer emails are for production accounts only.');
+  const g = store.gmailConfig();
+  if (!g.clientId || !g.clientSecret) throw new Error('Add the Google client ID and secret in Settings → Buyer emails first.');
+  const code = await gmailPopup(g.clientId);
+  const r = await gmail.exchangeCode({ clientId: g.clientId, clientSecret: g.clientSecret, code, redirectUri: GMAIL_REDIRECT });
+  store.gmailConnect(acc.id, { refreshToken: r.refreshToken, email: r.email });
+  return store.publicSettings();
+});
+// Disconnect: forget the link here and ask Google to revoke it.
+handle('gmail:disconnect', async (accountId) => {
+  const link = store.gmailAccount(accountId);
+  store.gmailDisconnect(accountId);
+  if (link) await gmail.revoke(link.refreshToken);
+  return store.publicSettings();
+});
+// Send a test to the connected address with the saved wording and sample data.
+handle('gmail:test', (accountId) => mailer.test({ acc: account(accountId) }));
 
 // Desktop notifications for new sales and questions. More than 3 of a kind at once become one summary.
 // Clicking one opens Tagline on Sold or Questions.

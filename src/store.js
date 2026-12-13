@@ -6,6 +6,12 @@ const path = require('path');
 
 const file = () => path.join(app.getPath('userData'), 'settings.json');
 
+// Buyer email wording, seeded per Trade Me account when its Gmail connects. Tokens are filled in by mailer.js.
+const GMAIL_TEMPLATE = {
+  subject: 'Your {item} is being picked up {pickup}',
+  body: 'Hi {buyer},\n\nThanks for buying {item}. Your parcel is booked with {courier} and will be picked up {pickup}.\n\nTracking number: {tracking}\nTrack it here: {trackingUrl}\n\nThanks again,\n{seller}',
+};
+
 const DEFAULTS = {
   env: 'production', // 'production' | 'sandbox'
   consumer: {
@@ -46,6 +52,11 @@ const DEFAULTS = {
   // Auto feedback for buyers (Positive only, once delivered). since = when it was switched on: older sales are left alone.
   // log: one entry per purchase we tried, newest first, so nothing is posted twice.
   feedback: { auto: false, style: '', since: null, log: [] },
+  // Buyer emails: after a sale gets a tracking number (and NZ Post shows no scans yet), email the buyer.
+  // clientId is plain; clientSecret is encrypted. accounts: Trade Me account id → its Gmail link
+  // { refreshToken (encrypted), email, subject, body, connectedAt }. log: one entry per purchase, newest first.
+  gmail: { clientId: '', clientSecret: '', auto: false, since: null, accounts: {}, log: [] },
+  // width is across the roll, length along the feed (mm); rotate prints the content turned 90° so it runs along length.
   // Settings → General.
   general: {
     startTab: 'new', // page Tagline opens on
@@ -139,6 +150,26 @@ function publicSettings() {
     discord: { hasUrl: !!s.discord.url, events: s.discord.events },
     openai: { hasKey: !!s.openai?.key },
     feedback: feedbackSummary(),
+    gmail: gmailSummary(), // built field by field: the spread above would carry the encrypted secrets
+  };
+}
+
+// The Settings card's view of buyer emails: no secrets, no buyer addresses (the log keeps those on disk only).
+function gmailSummary() {
+  const g = load().gmail || {};
+  const log = g.log || [];
+  const week = Date.now() - 7 * 24 * 3600 * 1000;
+  const recent = log.filter((e) => Date.parse(e.at) >= week);
+  return {
+    clientId: g.clientId || '',
+    hasClientSecret: !!g.clientSecret,
+    auto: !!g.auto,
+    since: g.since || null,
+    accounts: Object.fromEntries(Object.entries(g.accounts || {}).map(([id, a]) => [id, { connected: true, email: a.email, subject: a.subject, body: a.body }])),
+    week: recent.filter((e) => e.ok).length,
+    weekSkipped: recent.filter((e) => e.skipped).length,
+    weekFailed: recent.filter((e) => !e.ok && !e.skipped && !e.pending).length,
+    log: log.slice(0, 8).map((e) => ({ title: e.title, at: e.at, ok: !!e.ok, pending: !!e.pending, skipped: !!e.skipped, reason: e.reason || '', error: e.error || '' })),
   };
 }
 
@@ -194,6 +225,22 @@ function updateSettings(patch) {
     since: fb.auto && !s.feedback?.auto ? new Date().toISOString() : s.feedback?.since || null,
     log: s.feedback?.log || [],
   };
+  // Buyer emails: clientSecret '' clears it, undefined leaves it alone. Switching auto on starts a fresh
+  // 'since' (only later sales), same as feedback. Templates edit only accounts already connected.
+  // Refresh tokens change only through gmailConnect/gmailDisconnect, never from the window.
+  const gp = patch.gmail || {};
+  const gAccounts = { ...s.gmail.accounts };
+  for (const [id, t] of Object.entries(gp.templates || {})) {
+    if (gAccounts[id]) gAccounts[id] = { ...gAccounts[id], subject: String(t?.subject ?? '').slice(0, 200), body: String(t?.body ?? '').slice(0, 5000) };
+  }
+  next.gmail = {
+    clientId: gp.clientId === undefined ? s.gmail.clientId : String(gp.clientId).trim(),
+    clientSecret: gp.clientSecret === undefined ? s.gmail.clientSecret : gp.clientSecret ? enc(gp.clientSecret.trim()) : '',
+    auto: gp.auto === undefined ? !!s.gmail.auto : !!gp.auto,
+    since: gp.auto && !s.gmail.auto ? new Date().toISOString() : s.gmail.since || null,
+    accounts: gAccounts,
+    log: s.gmail.log,
+  };
   // Resetting AI spend clears the per-photo cost averages (objects merge, so this needs doing here).
   if (patch.aiUsageReset) {
     next.aiUsage = {};
@@ -235,6 +282,37 @@ function feedbackRecord(e) {
   save({ ...s, feedback: { ...s.feedback, log } });
 }
 
+// Buyer emails: app-level Google credentials, decrypted for the background job and the OAuth calls.
+const gmailConfig = () => {
+  const g = load().gmail;
+  return { clientId: g.clientId || '', clientSecret: dec(g.clientSecret) || '', auto: !!g.auto, since: g.since || null };
+};
+// One Trade Me account's Gmail link, with its refresh token decrypted; null when not connected.
+const gmailAccount = (id) => {
+  const a = load().gmail.accounts[id];
+  return a ? { ...a, refreshToken: dec(a.refreshToken) } : null;
+};
+// Connecting keeps the wording the account already had (or seeds the default when it's new).
+function gmailConnect(id, { refreshToken, email }) {
+  const s = load();
+  const prev = s.gmail.accounts[id];
+  const entry = { refreshToken: enc(refreshToken), email, subject: prev?.subject ?? GMAIL_TEMPLATE.subject, body: prev?.body ?? GMAIL_TEMPLATE.body, connectedAt: new Date().toISOString() };
+  save({ ...s, gmail: { ...s.gmail, accounts: { ...s.gmail.accounts, [id]: entry } } });
+}
+function gmailDisconnect(id) {
+  const s = load();
+  const accounts = { ...s.gmail.accounts };
+  delete accounts[id];
+  save({ ...s, gmail: { ...s.gmail, accounts } });
+}
+// The log: one entry per purchase (newest first), capped. Replaces an earlier entry for the same purchase.
+const gmailLog = () => load().gmail.log || [];
+function gmailRecord(e) {
+  const s = load();
+  const log = [e, ...(s.gmail.log || []).filter((x) => String(x.purchaseId) !== String(e.purchaseId))].slice(0, 2000);
+  save({ ...s, gmail: { ...s.gmail, log } });
+}
+
 const traceToken = () => dec(load().trace.token) || '';
 // Saved Trace email + password, or null when the token was pasted by hand.
 const traceLogin = () => {
@@ -261,7 +339,10 @@ function addAccount(acc) {
 function removeAccount(id) {
   const s = load();
   const accounts = s.accounts.filter((a) => a.id !== id);
-  save({ ...s, accounts, defaultAccountId: s.defaultAccountId === id ? accounts[0]?.id || null : s.defaultAccountId });
+  // Its Gmail link goes too (the refresh token is no use without the account).
+  const gAccounts = { ...s.gmail.accounts };
+  delete gAccounts[id];
+  save({ ...s, accounts, gmail: { ...s.gmail, accounts: gAccounts }, defaultAccountId: s.defaultAccountId === id ? accounts[0]?.id || null : s.defaultAccountId });
 }
 
 function getAccount(id) {
@@ -291,10 +372,10 @@ const isArchived = (listingId) => !!load().relistArchive[listingId];
 const clearHistory = () => save({ ...load(), history: [] });
 
 // Backup: everything except secrets (API secrets, account logins, Trace login, OpenAI key, Discord
-// webhook). Accounts go in by name and member number only, so sections can be matched back to them.
+// webhook, Google credentials and Gmail links). Accounts go in by name and member number only, so sections can be matched back to them.
 function backup() {
-  // Auto feedback stays on this computer: a backup restored elsewhere must not start posting.
-  const { consumer: c, accounts, trace, openai, discord: d, feedback, ...rest } = structuredClone(load());
+  // Auto feedback and buyer emails stay on this computer: a backup restored elsewhere must not start posting or emailing.
+  const { consumer: c, accounts, trace, openai, discord: d, feedback, gmail, ...rest } = structuredClone(load());
   return {
     tagline: 'backup',
     version: 1,
@@ -338,10 +419,11 @@ function restore(b) {
       trace: s.trace,
       openai: s.openai,
       feedback: s.feedback,
+      gmail: s.gmail,
       discord: { ...s.discord, events: r.discord?.events || s.discord.events },
     }),
   );
   return { missing };
 }
 
-module.exports = { load, publicSettings, updateSettings, consumer, traceToken, traceLogin, addAccount, removeAccount, getAccount, addHistory, setArchived, isArchived, discordConfig, discordSeen, feedbackOk, feedbackRecord, openaiKey, clearHistory, backup, restore };
+module.exports = { load, publicSettings, updateSettings, consumer, traceToken, traceLogin, addAccount, removeAccount, getAccount, addHistory, setArchived, isArchived, discordConfig, discordSeen, feedbackOk, feedbackRecord, openaiKey, gmailConfig, gmailAccount, gmailConnect, gmailDisconnect, gmailLog, gmailRecord, GMAIL_TEMPLATE, clearHistory, backup, restore };
