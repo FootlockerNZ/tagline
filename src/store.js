@@ -214,7 +214,7 @@ function gmailSummary() {
     week: recent.filter((e) => e.ok).length,
     weekSkipped: recent.filter((e) => e.skipped).length,
     weekFailed: recent.filter((e) => !e.ok && !e.skipped && !e.pending).length,
-    log: log.slice(0, 8).map((e) => ({ title: e.title, at: e.at, ok: !!e.ok, pending: !!e.pending, skipped: !!e.skipped, reason: e.reason || '', error: e.error || '' })),
+    log: log.slice(0, 8).map((e) => ({ title: e.title, at: e.at, ok: !!e.ok, pending: !!e.pending, unsure: !!e.unsure, skipped: !!e.skipped, reason: e.reason || '', error: e.error || '' })),
   };
 }
 

@@ -9,6 +9,12 @@ const nz = require('./nzdates');
 
 const PER_RUN = 10; // emails (or attempts) per background check
 const MAX_TRIES = 3; // a failed send is retried this many times, then left alone
+// Gmail didn't say yes or no (connection dropped, timeout, Gmail server error): the email may have gone out, so it is
+// never retried automatically.
+const UNSURE = "Gmail didn't confirm it was sent. It may have gone out: check Gmail's Sent folder before sending again.";
+// A sale the auto-send must leave alone: sent, skipped, mid-send, maybe sent, or out of retries.
+const settled = (r) => !!r && (r.ok || r.skipped || r.pending || r.unsure || (r.tries || 0) >= MAX_TRIES);
+const recordOf = (id) => store.gmailLog().find((e) => String(e.purchaseId) === String(id));
 
 // Trade Me dates come back as "/Date(ms)/" in JSON.
 const msOf = (d) => {
@@ -295,18 +301,25 @@ async function sendSale({ tm, acc, purchaseId }) {
   const msg = buildForItem({ acc, item, link });
   if (!msg.to) throw new Error("Trade Me didn't give a buyer email for this sale.");
   const token = await gmail.accessToken({ clientId: g.clientId, clientSecret: g.clientSecret, refreshToken: link.refreshToken });
+  // Look again after the waits above: the auto-send may have emailed this buyer meanwhile. No await between this
+  // check and the 'pending' write, so nothing can slip in.
+  const now = recordOf(id);
+  if (now?.ok) throw new Error('Already emailed.');
+  if (now?.pending) throw new Error('An email for this sale is already being sent, or may have gone out. Check the Gmail Sent folder first.');
   const base = { purchaseId: id, accountId: acc.id, title: msg.title, to: msg.to, reason: '', tries: MAX_TRIES };
   const at = () => new Date().toISOString();
   store.gmailRecord({ ...base, ok: false, pending: true, skipped: false, error: '', at: at() });
   let ok = false;
   let error = '';
+  let unsure = false;
   try {
     await gmail.send({ accessToken: token, fromName: acc.nickname, fromEmail: link.email, to: msg.to, subject: msg.subject, body: msg.text, html: msg.html });
     ok = true;
   } catch (e) {
-    error = e.message;
+    unsure = !e.rejected;
+    error = unsure ? UNSURE : e.message;
   }
-  store.gmailRecord({ ...base, ok, pending: false, skipped: false, error, at: at() });
+  store.gmailRecord({ ...base, ok, unsure, pending: false, skipped: false, error, at: at() });
   if (!ok) throw new Error(error || 'The email could not be sent.');
   return { firstName: msg.firstName };
 }
@@ -334,7 +347,7 @@ async function run({ tm, accounts, track }) {
       const id = String(i.PurchaseId || '');
       const rec = recs.get(id);
       // Handled (sent, skipped, or a send still in flight): never touched again. Failed sends retry, up to MAX_TRIES.
-      if (!id || rec?.ok || rec?.skipped || rec?.pending || (rec?.tries || 0) >= MAX_TRIES) continue;
+      if (!id || settled(rec)) continue;
       if (msOf(i.SoldDate) < since) continue;
       // No parcel booked yet: not ready, so look again next run (nothing is logged).
       const parcels = (i.TrackedParcels || []).filter((p) => p.TrackingReference);
@@ -382,19 +395,24 @@ async function run({ tm, accounts, track }) {
         }
       }
 
+      // Look again now: while this run waited on NZ Post and Google, Send email… may have emailed this buyer.
+      // The check and the 'pending' write below run with no await between them, so nothing can slip in.
+      if (settled(recordOf(id))) continue;
       const tries = (rec?.tries || 0) + 1;
       // Written before sending: if the app stops mid-send, this stays as 'pending' and is never retried (no double email).
       store.gmailRecord({ purchaseId: id, accountId: acc.id, title, to, ok: false, pending: true, skipped: false, reason: '', error: '', tries, at: at() });
       let ok = false;
       let error = '';
+      let unsure = false;
       try {
         const msg = buildForItem({ acc, item: i, link });
         await gmail.send({ accessToken: token, fromName: acc.nickname, fromEmail: link.email, to, subject: msg.subject, body: msg.text, html: msg.html });
         ok = true;
       } catch (e) {
-        error = e.message;
+        unsure = !e.rejected;
+        error = unsure ? UNSURE : e.message;
       }
-      store.gmailRecord({ purchaseId: id, accountId: acc.id, title, to, ok, skipped: false, reason: '', error, tries, at: at() });
+      store.gmailRecord({ purchaseId: id, accountId: acc.id, title, to, ok, unsure, skipped: false, reason: '', error, tries: unsure ? MAX_TRIES : tries, at: at() });
       if (!ok) console.warn('[buyer email]', title, error);
     }
   }

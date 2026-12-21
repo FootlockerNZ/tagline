@@ -4,6 +4,19 @@ const path = require('path');
 // Keep settings/accounts in the same folder whether run from source or installed,
 // so switching to the installed app keeps your accounts.
 app.setPath('userData', path.join(app.getPath('appData'), 'trademe-lister'));
+// One Tagline at a time. Two copies (say the installed app and one run from source) share these settings but
+// each keeps its own copy in memory, so both could email the same buyer. The lock lives in the settings
+// folder, so it covers both. A second copy just brings the first window forward and quits.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+});
 const store = require('./store');
 const tm = require('./trademe');
 const sku = require('./sku');
@@ -97,10 +110,30 @@ const getUpdater = () => {
   updater.on('update-downloaded', () => win?.webContents.send('update-progress', 100));
   return updater;
 };
+// electron-updater's errors are raw HTTP dumps; turn the usual ones into something a person can act on.
+// The original is still logged for debugging.
+const RELEASES_URL = 'https://github.com/FootlockerNZ/tagline/releases/latest';
+function friendlyUpdateError(err) {
+  const msg = String(err?.message || err || '');
+  console.error('Update error:', msg);
+  const os = process.platform === 'darwin' ? 'Mac' : process.platform === 'win32' ? 'Windows' : 'your computer';
+  if (/latest(-mac|-linux)?\.yml/.test(msg) && /\b404\b/.test(msg)) {
+    const v = msg.match(/download\/v(\d+\.\d+\.\d+)\//)?.[1];
+    return new Error(`Tagline ${v || 'update'} is still being built for ${os}. Try again in a few minutes.`);
+  }
+  if (/app-update\.yml/.test(msg) && /ENOENT/.test(msg))
+    return new Error("This copy of Tagline can't update itself. Download the latest version and replace the one you have.");
+  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ERR_INTERNET_DISCONNECTED|ERR_NETWORK|net::ERR_/i.test(msg))
+    return new Error("Couldn't reach GitHub. Check your internet connection and try again.");
+  if (/\b(403|429)\b/.test(msg) && /rate limit/i.test(msg)) return new Error('GitHub is limiting update checks right now. Try again in a little while.');
+  return new Error("Couldn't check for updates right now. Try again later, or download the latest version.");
+}
 handle('update:check', async () => {
   const u = getUpdater();
   if (!u) return { current: app.getVersion(), dev: true };
-  const r = await u.checkForUpdates();
+  const r = await u.checkForUpdates().catch((e) => {
+    throw friendlyUpdateError(e);
+  });
   const latest = r?.updateInfo?.version;
   return {
     current: app.getVersion(),
@@ -108,11 +141,15 @@ handle('update:check', async () => {
     available: !!latest && r.isUpdateAvailable !== false && latest !== app.getVersion(),
     // macOS only installs updates for Apple-signed apps; until then, download the new .dmg by hand.
     manual: process.platform === 'darwin',
-    url: 'https://github.com/FootlockerNZ/tagline/releases/latest',
+    url: RELEASES_URL,
   };
 });
 handle('update:download', async () => {
-  await getUpdater().downloadUpdate();
+  await getUpdater()
+    .downloadUpdate()
+    .catch((e) => {
+      throw friendlyUpdateError(e);
+    });
   return true;
 });
 handle('update:install', () => setImmediate(() => getUpdater().quitAndInstall()));
@@ -1109,6 +1146,8 @@ handle('gmail:salePreview', async ({ accountId, purchaseId } = {}) => {
     collected,
     pickup: msg.vars.pickup,
     alreadySent: store.gmailLog().some((e) => e.ok && String(e.purchaseId) === String(purchaseId)),
+    // The last try got no clear answer from Gmail, so it may already be in the buyer's inbox.
+    maybeSent: store.gmailLog().some((e) => e.unsure && String(e.purchaseId) === String(purchaseId)),
   };
 });
 // Sold ⋯ → Send email… → Send. A deliberate manual send: ignores the "since" date and the picked-up check.

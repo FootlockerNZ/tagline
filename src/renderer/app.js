@@ -3582,6 +3582,7 @@ function sendEmail(sale) {
         <iframe class="mail-frame" sandbox="" title="Email preview"></iframe>`;
       $('.mail-frame', card).srcdoc = p.html;
       if (p.alreadySent) note.textContent = 'This buyer has already been emailed about this sale.';
+      else if (p.maybeSent) note.textContent = "The last send wasn't confirmed by Gmail, so it may already have gone out. Check Gmail's Sent folder before sending again.";
       go.disabled = !!p.alreadySent;
       go.onclick = async () => {
         go.disabled = true;
@@ -4558,7 +4559,7 @@ const gmStatusText = (g) => {
   const last = (g.log || []).find((e) => e.ok);
   const counts = `Past 7 days: ${g.week || 0} sent, ${g.weekSkipped || 0} skipped${g.weekFailed ? `, ${g.weekFailed} failed` : ''}.`;
   const lines = (g.log || []).slice(0, 5).map((e) => {
-    const what = e.ok ? 'sent' : e.pending ? 'sending' : e.skipped ? `skipped (${esc(e.reason)})` : `failed${e.error ? `: ${esc(e.error)}` : ''}`;
+    const what = e.ok ? 'sent' : e.pending ? 'sending' : e.unsure ? "may have sent: check Gmail's Sent folder" : e.skipped ? `skipped (${esc(e.reason)})` : `failed${e.error ? `: ${esc(e.error)}` : ''}`;
     return `<div style="margin-top:2px">${gmWhen(e.at)} · ${esc(e.title || 'Sale')} · ${what}</div>`;
   });
   return `${last ? `Last sent: ${esc(last.title)} at ${gmWhen(last.at)}` : 'Nothing sent yet.'}<br>${counts}${lines.length ? `<div style="margin-top:8px">${lines.join('')}</div>` : ''}`;
@@ -5188,6 +5189,11 @@ function renderSettings() {
     } catch (err) {
       st.textContent = err.message;
       st.style.color = 'var(--red)';
+      // Whatever went wrong, the downloads page always has the latest installers.
+      go.textContent = 'Open downloads page';
+      go.disabled = false;
+      go.onclick = () => api.openExternal('https://github.com/FootlockerNZ/tagline/releases/latest');
+      go.classList.remove('hidden');
     }
   };
 

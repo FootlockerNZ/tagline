@@ -114,7 +114,11 @@ async function send({ accessToken, fromName, fromEmail, to, subject, body, html 
   const res = await fetch(SEND, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });
   if (!res.ok) {
     const j = await res.json().catch(() => ({}));
-    throw new Error(j.error?.message || `Gmail send failed (${res.status}).`);
+    const err = new Error(j.error?.message || `Gmail send failed (${res.status}).`);
+    // A 4xx means Gmail looked at the email and refused it, so it was not sent and is safe to retry. A 5xx, or no
+    // answer at all (fetch throws), leaves it unknown: it may have gone out.
+    err.rejected = res.status >= 400 && res.status < 500;
+    throw err;
   }
   return res.json();
 }
