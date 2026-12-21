@@ -85,7 +85,7 @@ Buyer addresses are only drawn on the label and are never saved.
 ## Buyer emails (optional)
 
 Tagline can email the buyer once a sale has a courier tracking number, to say the parcel will be picked
-up today or tomorrow. It sends from your own Gmail, one per Trade Me account. It is **only sent while NZ
+up today (before 12pm) or tomorrow. It sends from your own Gmail, one per Trade Me account. It is **only sent while NZ
 Post shows no scans for the parcel**, so anything already sent through the Trade Me app is never emailed.
 
 **Setup**
@@ -105,7 +105,7 @@ There's nothing to create or paste. The Google connection is built into Tagline.
 - Production accounts only. Each sale is emailed at most once, and sales with no buyer email are skipped.
 - A sale with no tracking number yet is left alone and checked again later.
 - If NZ Post can't be reached for a parcel, the sale is left for next time. Nothing is sent blind.
-- `{pickup}` reads "today or tomorrow" before noon and "tomorrow" after, using your computer's clock.
+- `{pickup}` reads "today" before noon and "tomorrow" after, using your computer's clock. On a weekend or public holiday it names the next working day ("on Tuesday").
 - The Gmail address and the buyer emails sent are kept on your computer only. Backups leave out the
   Google credentials and Gmail connections, so add those again after restoring on another computer.
 - **Disconnect** removes the connection here and asks Google to revoke it.

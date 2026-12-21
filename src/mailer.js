@@ -1,5 +1,5 @@
 // Buyer emails. Once a sale has a courier tracking number, the buyer is emailed that the parcel will be
-// picked up today or tomorrow. Automatic, production only, sales from after the setting was switched on.
+// picked up today (before noon) or tomorrow. Automatic, production only, sales from after the setting was switched on.
 // The guard: an email goes out only while NZ Post shows NO scans for the parcel. A parcel already
 // collected (e.g. booked through the Trade Me app) never gets one. Every send and skip goes in the log,
 // so nothing is emailed twice. Same shape as feedback.js.
@@ -16,8 +16,18 @@ const msOf = (d) => {
   return m ? +m[1] : Date.parse(d || '') || 0;
 };
 
-// NZ local time (the computer's clock): before noon "today or tomorrow", after that "tomorrow".
-const pickupPhrase = (d = new Date()) => (d.getHours() < 12 ? 'today or tomorrow' : 'tomorrow');
+// Courier pickup day from the computer's (NZ) clock: before noon today, after noon tomorrow, moved on to the
+// next business day when that is a weekend or public holiday. phrase reads in a sentence ("today", "tomorrow",
+// "on Tuesday"); label is for the details panel ("Today", "Tomorrow", "Tue 29 Dec").
+function pickupDay(now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const date = nz.nextBusinessDay(new Date(today.getFullYear(), today.getMonth(), today.getDate() + (now.getHours() < 12 ? 0 : 1)));
+  const diff = Math.round((date - today) / 864e5);
+  const phrase = diff === 0 ? 'today' : diff === 1 ? 'tomorrow' : `on ${date.toLocaleDateString('en-NZ', { weekday: 'long' })}`;
+  const label = diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : nz.formatDay(date);
+  return { date, phrase, label };
+}
+const pickupPhrase = (d = new Date()) => pickupDay(d).phrase;
 
 // Rural delivery takes 3 business days after pickup, everything else 1. Rural if the buyer chose a rural
 // option (SelectedShipping), or the address carries a rural delivery number such as "RD 1".
@@ -26,17 +36,11 @@ function isRural(item) {
   return /rural/i.test(String(item?.SelectedShipping || '')) || /\bR\.?D\.?\s*\d+\b/i.test(addr);
 }
 
-// Estimated delivery window from the courier pickup. Pickup is today or tomorrow (tomorrow only after noon),
-// moved to the next business day when needed; delivery is then `days` business days after pickup.
+// Estimated delivery: `days` business days after the pickup day (see pickupDay).
 function deliveryEstimate({ now = new Date(), rural = false } = {}) {
   const days = rural ? 3 : 1;
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  const candidates = now.getHours() < 12 ? [today, tomorrow] : [tomorrow];
-  const deliveries = candidates.map((c) => nz.addBusinessDays(nz.nextBusinessDay(c), days));
-  const earliest = new Date(Math.min(...deliveries));
-  const latest = new Date(Math.max(...deliveries));
-  return { text: nz.formatRange(earliest, latest), rural: !!rural, earliest, latest };
+  const date = nz.addBusinessDays(pickupDay(now).date, days);
+  return { text: nz.formatDay(date), rural: !!rural, earliest: date, latest: date };
 }
 
 // NZ Post's public tracking page takes the number with no spaces or dashes.
@@ -59,6 +63,7 @@ const sample = (seller) => {
     trackingUrl: trackingUrl('00794210393023352342'),
     courier: 'NZ Post',
     pickup: pickupPhrase(now),
+    pickupLabel: pickupDay(now).label,
     delivery: deliveryEstimate({ now, rural: false }).text,
     deliveryRural: '',
     seller: seller || 'Your shop',
@@ -133,7 +138,7 @@ function emailHtml({ brand, vars, subject, body, listingsUrl: shopUrl }) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 ${detailRow('Item', esc(vars.item), { first: true })}
 ${detailRow('Courier', esc(vars.courier))}
-${detailRow('Pickup', esc(pickup.charAt(0).toUpperCase() + pickup.slice(1)))}
+${detailRow('Pickup', esc(vars.pickupLabel || pickup.charAt(0).toUpperCase() + pickup.slice(1)))}
 ${detailRow('Estimated delivery', esc(vars.delivery || '') + rural)}
 ${detailRow('Tracking number', esc(vars.tracking), { mono: true })}
 </table>
@@ -239,6 +244,7 @@ function buildForItem({ acc, item, link = store.gmailAccount(acc.id), now = new 
     trackingUrl: trackingUrl(p.TrackingReference),
     courier: p.CourierCompanyName || 'the courier',
     pickup: pickupPhrase(now),
+    pickupLabel: pickupDay(now).label,
     delivery: est.text,
     deliveryRural: est.rural ? 'Rural' : '',
     seller: acc.nickname,
@@ -406,4 +412,4 @@ async function test({ acc }) {
   return { to: link.email };
 }
 
-module.exports = { pickedUp, run, test, sendSale, findSold, buildForItem, linkFor, render, pickupPhrase, isRural, deliveryEstimate, sample, trackingUrl, listingsUrl, contrastText, emailHtml, emailText };
+module.exports = { pickedUp, run, test, sendSale, findSold, buildForItem, linkFor, render, pickupPhrase, pickupDay, isRural, deliveryEstimate, sample, trackingUrl, listingsUrl, contrastText, emailHtml, emailText };
