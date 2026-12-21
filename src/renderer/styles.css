@@ -335,7 +335,7 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .sold-row > img, .rl-row > img, .comp img, .match-best img, .q-head img, .hero img, .dp-row img, .h-row > img { cursor: zoom-in; transition: transform .12s; }
 .sold-row > img:hover, .rl-row > img:hover, .comp img:hover, .dp-row img:hover, .h-row > img:hover { transform: scale(1.06); }
 .viewer { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, .92); display: flex; flex-direction: column; }
-.viewer-stage { flex: 1; overflow: hidden; display: grid; place-items: center; padding: 24px; }
+.viewer-stage { flex: 1; min-height: 0; overflow: hidden; display: grid; place-items: center; padding: 24px; }
 .viewer-stage img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; border-radius: 8px; background: #fff; user-select: none; }
 /* Zoomed: flex + auto margins keep the photo centred when it's smaller than the window and
    scrollable (without clipping the left/top) when it's bigger. */
@@ -432,6 +432,8 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .dp-round { align-self: flex-start; }
 .dp-eg { font-size: 12px; color: var(--muted); }
 .modal-card.dp-wide { width: min(1000px, 94vw); }
+.modal-card.mail-wide { width: min(640px, 94vw); }
+.mail-frame { display: block; width: 100%; height: 560px; margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .dp-amt { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .dp-list { background: var(--field); border-radius: 14px; padding: 6px; max-height: min(55vh, 560px); overflow: auto; margin-bottom: 10px; }
 .dp-pctchg { min-width: 58px; height: 34px; padding: 0 8px; border-radius: 10px; display: grid; place-items: center; font-size: 13px; font-weight: 600; background: var(--panel); color: var(--muted); white-space: nowrap; }
@@ -515,6 +517,15 @@ details.comps { margin-top: 10px; padding-top: 10px; }
 .h-time { flex: none; width: 64px; text-align: right; color: var(--muted); font-size: 12.5px; }
 .h-open-gap { flex: none; width: 58px; }
 .h-row .rl-noimg { display: block; background: var(--field); }
+
+/* Buyer email brand: name, colours, then the live preview frame */
+.gm-brand { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin: 0 0 12px; }
+.gm-brand > label.f { flex: 1 1 180px; }
+.gm-btext { flex: 1 1 240px; min-width: 0; }
+.gm-color { display: flex; align-items: center; gap: 10px; height: 45px; font-weight: 400; color: var(--text); }
+.gm-color input[type="color"] { flex: none; width: 44px; height: 38px; padding: 3px; border-radius: 10px; cursor: pointer; }
+.gm-color small { color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; }
+.gm-frame { display: block; width: 100%; max-width: 560px; height: 640px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 
 /* Template preview */
 .tpl-prev { background: var(--field); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; }

@@ -3,14 +3,58 @@
 const { app, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { clientConfig } = require('./gmail');
 
 const file = () => path.join(app.getPath('userData'), 'settings.json');
 
 // Buyer email wording, seeded per Trade Me account when its Gmail connects. Tokens are filled in by mailer.js.
+// The email shows the tracking itself (details panel and Track button), so the body no longer lists it.
 const GMAIL_TEMPLATE = {
   subject: 'Your {item} is being picked up {pickup}',
-  body: 'Hi {buyer},\n\nThanks for buying {item}. Your parcel is booked with {courier} and will be picked up {pickup}.\n\nTracking number: {tracking}\nTrack it here: {trackingUrl}\n\nThanks again,\n{seller}',
+  body: "Hi {buyer},\n\nThanks for buying {item}. It's booked with {courier} and will be picked up {pickup}.\n\nThanks again,\n{seller}",
 };
+// The previous default. A stored body that still equals it is read as the new default (so it doesn't show tracking twice).
+const OLD_GMAIL_BODY = 'Hi {buyer},\n\nThanks for buying {item}. Your parcel is booked with {courier} and will be picked up {pickup}.\n\nTracking number: {tracking}\nTrack it here: {trackingUrl}\n\nThanks again,\n{seller}';
+const bodyOf = (b) => (b === OLD_GMAIL_BODY ? GMAIL_TEMPLATE.body : b);
+
+// Buyer email brand. Stored per connected account as gmail.accounts[id].brand = { name, color, bg, shop, feedback, feedbackText, shopText }.
+// Anything missing falls back to these; the name falls back to the Trade Me account's nickname.
+const HEX = /^#[0-9a-f]{6}$/i;
+const BRAND_DEFAULTS = { color: '#111111', bg: '#F4F4F2', shop: true, feedback: true };
+// The wording of the two optional lines. Tokens render like the body; an empty value means this default.
+const GMAIL_BRAND_TEXT = {
+  feedbackText: 'Once it arrives, a quick bit of feedback on Trade Me would mean a lot.',
+  shopText: 'Shop more from {seller} →',
+};
+const BRAND_TEXT_MAX = 160;
+// Validates a brand patch over a stored brand: bad colours are ignored, the name is trimmed to 40 characters,
+// the two line texts to 160 (empty stays empty here and falls back to the default in gmailBrand).
+function mergeBrand(base = {}, p = {}) {
+  const b = { ...base };
+  if (p.name !== undefined) b.name = String(p.name ?? '').trim().slice(0, 40);
+  if (HEX.test(String(p.color ?? ''))) b.color = String(p.color).toLowerCase();
+  if (HEX.test(String(p.bg ?? ''))) b.bg = String(p.bg).toLowerCase();
+  if (p.shop !== undefined) b.shop = !!p.shop;
+  if (p.feedback !== undefined) b.feedback = !!p.feedback;
+  if (p.feedbackText !== undefined) b.feedbackText = String(p.feedbackText ?? '').trim().slice(0, BRAND_TEXT_MAX);
+  if (p.shopText !== undefined) b.shopText = String(p.shopText ?? '').trim().slice(0, BRAND_TEXT_MAX);
+  return b;
+}
+// The brand an email uses: stored values (or the defaults) merged with an optional patch, name defaulting to the nickname.
+function gmailBrand(id, nickname, patch) {
+  const stored = load().gmail?.accounts?.[id]?.brand || {};
+  const b = mergeBrand(mergeBrand({}, stored), patch || {});
+  return {
+    name: String(b.name || '').trim() || String(nickname || '').trim() || 'Your shop',
+    color: HEX.test(b.color || '') ? b.color : BRAND_DEFAULTS.color,
+    bg: HEX.test(b.bg || '') ? b.bg : BRAND_DEFAULTS.bg,
+    shop: b.shop === undefined ? BRAND_DEFAULTS.shop : !!b.shop,
+    feedback: b.feedback === undefined ? BRAND_DEFAULTS.feedback : !!b.feedback,
+    feedbackText: String(b.feedbackText || '').trim().slice(0, BRAND_TEXT_MAX) || GMAIL_BRAND_TEXT.feedbackText,
+    shopText: String(b.shopText || '').trim().slice(0, BRAND_TEXT_MAX) || GMAIL_BRAND_TEXT.shopText,
+  };
+}
+const accountNickname = (id) => load().accounts.find((a) => a.id === id)?.nickname || '';
 
 const DEFAULTS = {
   env: 'production', // 'production' | 'sandbox'
@@ -53,10 +97,13 @@ const DEFAULTS = {
   // log: one entry per purchase we tried, newest first, so nothing is posted twice.
   feedback: { auto: false, style: '', since: null, log: [] },
   // Buyer emails: after a sale gets a tracking number (and NZ Post shows no scans yet), email the buyer.
-  // clientId is plain; clientSecret is encrypted. accounts: Trade Me account id → its Gmail link
-  // { refreshToken (encrypted), email, subject, body, connectedAt }. log: one entry per purchase, newest first.
-  gmail: { clientId: '', clientSecret: '', auto: false, since: null, accounts: {}, log: [] },
+  // The Google OAuth client is bundled in gmail.js, so nothing is stored for it here.
+  // accounts: Trade Me account id → its Gmail link { refreshToken (encrypted), email, subject, body, connectedAt }.
+  // log: one entry per purchase, newest first.
+  gmail: { auto: false, since: null, accounts: {}, log: [] },
+  // Courier label printing (sold row ⋯ → Print label). printer '' = none chosen: a preview opens instead.
   // width is across the roll, length along the feed (mm); rotate prints the content turned 90° so it runs along length.
+  label: { printer: '', width: 50, length: 80, rotate: true },
   // Settings → General.
   general: {
     startTab: 'new', // page Tagline opens on
@@ -161,11 +208,9 @@ function gmailSummary() {
   const week = Date.now() - 7 * 24 * 3600 * 1000;
   const recent = log.filter((e) => Date.parse(e.at) >= week);
   return {
-    clientId: g.clientId || '',
-    hasClientSecret: !!g.clientSecret,
     auto: !!g.auto,
     since: g.since || null,
-    accounts: Object.fromEntries(Object.entries(g.accounts || {}).map(([id, a]) => [id, { connected: true, email: a.email, subject: a.subject, body: a.body }])),
+    accounts: Object.fromEntries(Object.entries(g.accounts || {}).map(([id, a]) => [id, { connected: true, email: a.email, subject: a.subject, body: bodyOf(a.body), brand: gmailBrand(id, accountNickname(id)) }])),
     week: recent.filter((e) => e.ok).length,
     weekSkipped: recent.filter((e) => e.skipped).length,
     weekFailed: recent.filter((e) => !e.ok && !e.skipped && !e.pending).length,
@@ -225,17 +270,19 @@ function updateSettings(patch) {
     since: fb.auto && !s.feedback?.auto ? new Date().toISOString() : s.feedback?.since || null,
     log: s.feedback?.log || [],
   };
-  // Buyer emails: clientSecret '' clears it, undefined leaves it alone. Switching auto on starts a fresh
-  // 'since' (only later sales), same as feedback. Templates edit only accounts already connected.
-  // Refresh tokens change only through gmailConnect/gmailDisconnect, never from the window.
+  // Buyer emails: switching auto on starts a fresh 'since' (only later sales), same as feedback.
+  // Templates edit only accounts already connected. Refresh tokens change only through
+  // gmailConnect/gmailDisconnect, never from the window.
   const gp = patch.gmail || {};
   const gAccounts = { ...s.gmail.accounts };
   for (const [id, t] of Object.entries(gp.templates || {})) {
     if (gAccounts[id]) gAccounts[id] = { ...gAccounts[id], subject: String(t?.subject ?? '').slice(0, 200), body: String(t?.body ?? '').slice(0, 5000) };
   }
+  // Brands: connected accounts only; each field is validated by mergeBrand (bad colours ignored).
+  for (const [id, p] of Object.entries(gp.brands || {})) {
+    if (gAccounts[id]) gAccounts[id] = { ...gAccounts[id], brand: mergeBrand(gAccounts[id].brand, p) };
+  }
   next.gmail = {
-    clientId: gp.clientId === undefined ? s.gmail.clientId : String(gp.clientId).trim(),
-    clientSecret: gp.clientSecret === undefined ? s.gmail.clientSecret : gp.clientSecret ? enc(gp.clientSecret.trim()) : '',
     auto: gp.auto === undefined ? !!s.gmail.auto : !!gp.auto,
     since: gp.auto && !s.gmail.auto ? new Date().toISOString() : s.gmail.since || null,
     accounts: gAccounts,
@@ -282,21 +329,21 @@ function feedbackRecord(e) {
   save({ ...s, feedback: { ...s.feedback, log } });
 }
 
-// Buyer emails: app-level Google credentials, decrypted for the background job and the OAuth calls.
+// Buyer emails: the bundled Google OAuth client (from gmail.js) plus the auto switch and its start date.
 const gmailConfig = () => {
   const g = load().gmail;
-  return { clientId: g.clientId || '', clientSecret: dec(g.clientSecret) || '', auto: !!g.auto, since: g.since || null };
+  return { ...clientConfig(), auto: !!g.auto, since: g.since || null };
 };
 // One Trade Me account's Gmail link, with its refresh token decrypted; null when not connected.
 const gmailAccount = (id) => {
   const a = load().gmail.accounts[id];
-  return a ? { ...a, refreshToken: dec(a.refreshToken) } : null;
+  return a ? { ...a, body: bodyOf(a.body), refreshToken: dec(a.refreshToken) } : null;
 };
 // Connecting keeps the wording the account already had (or seeds the default when it's new).
 function gmailConnect(id, { refreshToken, email }) {
   const s = load();
   const prev = s.gmail.accounts[id];
-  const entry = { refreshToken: enc(refreshToken), email, subject: prev?.subject ?? GMAIL_TEMPLATE.subject, body: prev?.body ?? GMAIL_TEMPLATE.body, connectedAt: new Date().toISOString() };
+  const entry = { refreshToken: enc(refreshToken), email, subject: prev?.subject ?? GMAIL_TEMPLATE.subject, body: bodyOf(prev?.body ?? GMAIL_TEMPLATE.body), brand: prev?.brand, connectedAt: new Date().toISOString() };
   save({ ...s, gmail: { ...s.gmail, accounts: { ...s.gmail.accounts, [id]: entry } } });
 }
 function gmailDisconnect(id) {
@@ -426,4 +473,4 @@ function restore(b) {
   return { missing };
 }
 
-module.exports = { load, publicSettings, updateSettings, consumer, traceToken, traceLogin, addAccount, removeAccount, getAccount, addHistory, setArchived, isArchived, discordConfig, discordSeen, feedbackOk, feedbackRecord, openaiKey, gmailConfig, gmailAccount, gmailConnect, gmailDisconnect, gmailLog, gmailRecord, GMAIL_TEMPLATE, clearHistory, backup, restore };
+module.exports = { load, publicSettings, updateSettings, consumer, traceToken, traceLogin, addAccount, removeAccount, getAccount, addHistory, setArchived, isArchived, discordConfig, discordSeen, feedbackOk, feedbackRecord, openaiKey, gmailConfig, gmailAccount, gmailConnect, gmailDisconnect, gmailLog, gmailRecord, gmailBrand, GMAIL_TEMPLATE, GMAIL_BRAND_TEXT, clearHistory, backup, restore };

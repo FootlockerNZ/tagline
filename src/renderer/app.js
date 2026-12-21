@@ -2,6 +2,7 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const groupRef = (ref) => (/^\d{20}$/.test(ref) ? ref.match(/.{4}/g).join('-') : ref);
 const view = $('#view');
 
 const BRAND_LABELS = { nike: 'Nike', adidas: 'Adidas', newbalance: 'New Balance', asics: 'ASICS', puma: 'Puma', hoka: 'Hoka', birkenstock: 'Birkenstock', other: 'Other' };
@@ -21,7 +22,7 @@ function toast(msg, ms = 2200) {
 let modalOnClose = null;
 function modal(html) {
   modalOnClose = null;
-  $('#modalCard').classList.remove('ai-wide', 'dp-wide');
+  $('#modalCard').classList.remove('ai-wide', 'dp-wide', 'mail-wide');
   delete $('#modalCard').dataset.job;
   $('#modalCard').innerHTML = html;
   $('#modal').classList.remove('hidden');
@@ -2418,8 +2419,7 @@ function renderRelist() {
         arch
           ? `<button class="btn" id="rlUnarch" ${sel.length ? '' : 'disabled'}>Unarchive selected (${sel.length})</button>`
           : `<button class="btn ghost" id="rlArch" ${sel.length && !R.running ? '' : 'disabled'}>Archive selected (${sel.length})</button>
-      <button class="btn" id="rlSel" ${sel.length && !R.running ? '' : 'disabled'}>Relist selected (${sel.length})</button>
-      <button class="btn primary" id="rlAllBtn" ${pending.length && !R.running ? '' : 'disabled'}>Relist all (${pending.length})</button>`
+      <button class="btn primary" id="rlSel" ${sel.length && !R.running ? '' : 'disabled'}>Relist selected (${sel.length})</button>`
       }
     </div>`;
 
@@ -2475,7 +2475,6 @@ function renderRelist() {
   );
   $$('[data-url]').forEach((a) => (a.onclick = (e) => (e.preventDefault(), e.stopPropagation(), api.openExternal(a.dataset.url))));
   $('#rlSel')?.addEventListener('click', () => confirmRelist(sel));
-  $('#rlAllBtn')?.addEventListener('click', () => confirmRelist(pending));
   if (!R.items && !R.loading && !R.error && R.accountId) loadRelist();
 }
 
@@ -3428,10 +3427,12 @@ async function loadSold() {
 }
 
 const FB_MAX = 500; // Trade Me's limit on feedback text (see src/feedback.js)
-// The Sold row's ⋯: Book courier (none booked yet) and Leave feedback (not left yet). No ⋯ when neither applies.
+// The Sold row's ⋯: Book courier (none booked yet), Print label, Leave feedback (not left yet) and Send email (buyer not emailed yet). No ⋯ when none applies.
 const soldMenuItems = (i) => [
   i.purchaseId && !i.pickup && !i.parcels?.length && !i.booked && ['courier', 'Book courier'],
+  i.parcels?.length && ['print', 'Print label'],
   i.purchaseId && !i.feedbackLeft && ['fb', 'Leave feedback'],
+  i.purchaseId && i.gmailReady && !i.emailed && i.parcels?.length && ['email', 'Send email…'],
   i.listingId && ['similar', 'Sell similar'],
   relistable(i) && ['relist', 'Relist'],
 ].filter(Boolean);
@@ -3455,6 +3456,15 @@ async function relistSale(sale) {
     toast(e.message);
   }
 }
+// Prints one parcel's courier label (the sale's buyer address goes on it, and nowhere else).
+async function printLabel(sale, parcel) {
+  try {
+    const r = await api.printLabel({ ref: parcel.ref, courier: parcel.courier, address: sale.address });
+    toast(r.printer ? `Sent to ${r.printer}` : 'No label printer chosen: showing a preview');
+  } catch (e) {
+    toast(e.message, 4000);
+  }
+}
 function soldAction(i) {
   return soldMenuItems(i).length ? `<button class="dots-btn" data-smenu="${i.purchaseId || i.listingId}" title="More">⋯</button>` : '<span></span>';
 }
@@ -3473,6 +3483,8 @@ function soldMenu(btn, sale) {
   setTimeout(() => document.addEventListener('click', close));
   m.querySelector('[data-a=courier]')?.addEventListener('click', () => (close(), bookCourier(sale)));
   m.querySelector('[data-a=fb]')?.addEventListener('click', () => (close(), leaveFeedback(sale)));
+  m.querySelector('[data-a=email]')?.addEventListener('click', () => (close(), sendEmail(sale)));
+  m.querySelector('[data-a=print]')?.addEventListener('click', () => (close(), printLabel(sale, sale.parcels[0])));
   // Same import as Live's "Sell similar": fills New listing with this listing's details.
   m.querySelector('[data-a=relist]')?.addEventListener('click', () => (close(), relistSale(sale)));
   m.querySelector('[data-a=similar]')?.addEventListener('click', () => (close(), importListing(String(sale.listingId), sale.accountId).catch((e) => toast(e.message))));
@@ -3543,6 +3555,62 @@ function leaveFeedback(sale) {
       count();
     }
   };
+}
+
+// Sold ⋯ → Send email…: the exact buyer email as a preview (subject and HTML, the same that gets sent), then Send.
+// Nothing goes out until Send. The buyer's address never reaches this window: the preview gives the name only.
+function sendEmail(sale) {
+  if (!sale) return;
+  const from = S.gmail?.accounts?.[sale.accountId]?.email || '';
+  const card = modal(`
+    <h3>Send email</h3>
+    <p class="hint" id="mailHint" style="font-size:14px;margin:0"></p>
+    <div id="mailBody"><p class="hint" style="margin:14px 0 0">Loading preview…</p></div>
+    <p class="hint" id="mailNote" style="margin:8px 0 0"></p>
+    <div class="actions" id="mailActions"><button class="btn ghost" id="mailCancel">Cancel</button><button class="btn primary" id="mailGo" disabled>Send email</button></div>`);
+  card.classList.add('mail-wide');
+  $('#mailCancel', card).onclick = closeModal;
+  const go = $('#mailGo', card);
+  const note = $('#mailNote', card);
+  api.gmailSalePreview({ accountId: sale.accountId, purchaseId: sale.purchaseId }).then(
+    (p) => {
+      if (!$('#mailBody', card)) return; // closed or replaced meanwhile
+      $('#mailHint', card).textContent = `To ${p.toName} · from ${from}`;
+      $('#mailBody', card).innerHTML = `
+        <div style="font-weight:700;margin:14px 0 0">${esc(p.subject)}</div>
+        ${p.collected ? `<p class="hint" style="font-size:13px;margin:6px 0 0">NZ Post shows this parcel has been collected. The email still says it will be picked up ${esc(p.pickup)}.</p>` : ''}
+        <iframe class="mail-frame" sandbox="" title="Email preview"></iframe>`;
+      $('.mail-frame', card).srcdoc = p.html;
+      if (p.alreadySent) note.textContent = 'This buyer has already been emailed about this sale.';
+      go.disabled = !!p.alreadySent;
+      go.onclick = async () => {
+        go.disabled = true;
+        go.textContent = 'Sending…';
+        note.style.color = '';
+        note.textContent = '';
+        try {
+          const r = await api.gmailSendSale({ accountId: sale.accountId, purchaseId: sale.purchaseId });
+          sale.emailed = true;
+          const live = (SOLD.items || []).find((x) => String(x.purchaseId) === String(sale.purchaseId));
+          if (live) live.emailed = true;
+          closeModal();
+          renderSold();
+          toast(`Emailed ${r.firstName}`);
+        } catch (e) {
+          note.style.color = 'var(--red)';
+          note.textContent = e.message;
+          go.textContent = 'Send email';
+          go.disabled = false;
+        }
+      };
+    },
+    (e) => {
+      if (!$('#mailBody', card)) return;
+      $('#mailBody', card).innerHTML = `<p class="hint" style="color:var(--red);margin:14px 0 0">${esc(e.message)}</p>`;
+      $('#mailActions', card).innerHTML = '<button class="btn primary" id="mailClose">Close</button>';
+      $('#mailClose', card).onclick = closeModal;
+    },
+  );
 }
 
 function renderSold() {
@@ -3686,10 +3754,10 @@ function renderSold() {
 }
 
 /* ---------- QUESTIONS ---------- */
-const Q = { accountId: null, data: null, loading: false, error: '', filter: 'unanswered', selected: null, drafts: {}, sending: {} };
+const Q = { accountId: null, data: null, loading: false, error: '', filter: 'unanswered', selected: null, drafts: {}, sending: {}, dismissed: new Set() };
 const qTime = (iso) =>
   iso ? new Date(iso).toLocaleString('en-NZ', { hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase() + ', ' + new Date(iso).toLocaleDateString('en-NZ', { weekday: 'short', day: 'numeric', month: 'short' }) : '';
-const unansweredOf = (l) => l.questions.filter((q) => !q.answer && !q.isSellerComment).length;
+const unansweredOf = (l) => l.questions.filter((q) => !q.answer && !q.isSellerComment && !Q.dismissed.has(q.id)).length;
 
 function updateQBadge() {
   const n = (Q.data || []).reduce((s, l) => s + unansweredOf(l), 0);
@@ -3800,7 +3868,8 @@ function renderQuestions() {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendAnswer(sel, +t.dataset.q);
     };
   });
-  $$('.q-reply button').forEach((b) => (b.onclick = () => sendAnswer(sel, +b.dataset.q)));
+  $$('.q-reply button[data-q]').forEach((b) => (b.onclick = () => sendAnswer(sel, +b.dataset.q)));
+  $$('[data-dismiss]').forEach((b) => (b.onclick = () => { Q.dismissed.add(+b.dataset.dismiss); updateQBadge(); renderQuestions(); }));
   if (sel?.koru) wireTmView(sel);
   if (!Q.data && !Q.loading && !Q.error && Q.accountId) loadQuestions();
 }
@@ -3867,10 +3936,10 @@ async function showTracking(sale) {
     <h3>Tracking</h3>
     <p class="hint" style="margin:-6px 0 16px">${esc(sale.title)} · to ${esc(sale.buyer || 'buyer')}</p>
     ${sale.parcels
-      .map((p) => {
+      .map((p, n) => {
         const t = data[p.ref] || {};
         return `<div class="trk-box">
-          <div class="trk-head"><b>${esc(p.courier || 'Courier')}</b><code>${esc(p.ref)}</code><a href="#" data-url="${esc(t.url || p.url)}">Open on NZ Post</a></div>
+          <div class="trk-head"><b>${esc(p.courier || 'Courier')}</b><code>${esc(groupRef(p.ref))}</code><button class="btn small" data-print="${n}">Print label</button><a href="#" data-url="${esc(t.url || p.url)}">Open on NZ Post</a></div>
           ${
             t.error
               ? `<p style="color:var(--red)">${esc(t.error)}</p>`
@@ -3884,6 +3953,7 @@ async function showTracking(sale) {
     <div class="actions"><button class="btn" id="cancel">Close</button></div>`);
   $('#cancel').onclick = closeModal;
   $$('#modalCard [data-url]').forEach((a) => (a.onclick = (e) => (e.preventDefault(), api.openExternal(a.dataset.url))));
+  $$('#modalCard [data-print]').forEach((b) => (b.onclick = () => printLabel(sale, sale.parcels[+b.dataset.print])));
   if (current === 'sold') renderSold();
 }
 
@@ -3972,7 +4042,7 @@ function threadHtml(l, me) {
               : `<div class="q-reply">${avatar('seller')}
                   <div class="q-reply-box">
                     <textarea data-q="${q.id}" maxlength="500" rows="2" placeholder="Answer ${esc(q.asker?.nickname || 'this question')}…" ${Q.sending[q.id] ? 'disabled' : ''}>${esc(Q.drafts[q.id] || '')}</textarea>
-                    <div class="q-reply-foot"><small>Ctrl+Enter to send</small><button class="btn small primary" data-q="${q.id}" ${Q.sending[q.id] ? 'disabled' : ''}>${Q.sending[q.id] ? 'Sending…' : 'Reply'}</button></div>
+                    <div class="q-reply-foot"><small>Ctrl+Enter to send</small><button class="btn small ghost" data-dismiss="${q.id}">Mark answered</button><button class="btn small primary" data-q="${q.id}" ${Q.sending[q.id] ? 'disabled' : ''}>${Q.sending[q.id] ? 'Sending…' : 'Reply'}</button></div>
                   </div>
                 </div>`
           }
@@ -4470,7 +4540,7 @@ const flush = debounce(async () => {
 }, 400);
 
 const SET_TABS = [['trademe', 'Trade Me'], ['ai', 'AI'], ['integrations', 'Integrations'], ['general', 'General']];
-const SET_CARDS = { trademe: ['Accounts', 'Trade Me API'], ai: ['Total AI spend', 'AI photos'], integrations: ['Product lookup', 'Discord', 'Auto feedback', 'Buyer emails'], general: ['Your costs', 'Startup', 'Desktop notifications', 'Lowest match', 'Backup', 'Updates'] };
+const SET_CARDS = { trademe: ['Accounts', 'Trade Me API'], ai: ['Total AI spend', 'AI photos'], integrations: ['Buyer emails', 'Product lookup', 'Discord', 'Auto feedback'], general: ['Your costs', 'Startup', 'Desktop notifications', 'Lowest match', 'Label printer', 'Backup', 'Updates'] };
 const G_DEFAULTS = { startTab: 'new', startOnLogin: false, checkUpdates: true, notify: { sales: true, questions: true }, pollMins: 3, refreshMins: 10, usdNzd: 1.7, lowestOldDays: 3, lowestKeepDays: 30 };
 const G = () => ({ ...G_DEFAULTS, ...(S?.general || {}) });
 const nzd = (usd) => usd * (+G().usdNzd || 1.7);
@@ -4481,18 +4551,7 @@ const fbStatusText = (f) => {
   const failed = f.weekFailed ? ` · ${f.weekFailed} failed (retried up to 3 times)` : '';
   return `${last}<br>Left in the past 7 days: ${f.week || 0}${failed}`;
 };
-// Buyer emails card. Tokens are filled with sample data for the live preview, the same way src/mailer.js does.
-const GM_REDIRECT = 'http://localhost/gmail-callback'; // register this exact URI on the Google OAuth client (see src/main.js)
-const gmRender = (tpl, vars) => String(tpl || '').replace(/\{(\w+)\}/g, (_, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : ''));
-const gmVars = (seller) => ({
-  buyer: 'Sam',
-  item: 'Example sneakers',
-  tracking: '00794210393023352342',
-  trackingUrl: 'https://www.nzpost.co.nz/tracking/00794210393023352342',
-  courier: 'NZ Post',
-  pickup: new Date().getHours() < 12 ? 'today or tomorrow' : 'tomorrow',
-  seller: seller || 'Your shop',
-});
+// Buyer emails card. The live preview is rendered by src/mailer.js (gmail:preview), so it matches the sent email.
 const gmWhen = (at) => new Date(at).toLocaleString('en-NZ', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 // Summary under the card: last send, 7-day counts, and the newest log lines (no buyer addresses).
 const gmStatusText = (g) => {
@@ -4504,47 +4563,69 @@ const gmStatusText = (g) => {
   });
   return `${last ? `Last sent: ${esc(last.title)} at ${gmWhen(last.at)}` : 'Nothing sent yet.'}<br>${counts}${lines.length ? `<div style="margin-top:8px">${lines.join('')}</div>` : ''}`;
 };
-// One Trade Me account: connect/test/disconnect, and its own subject and body with the live preview.
+// One Trade Me account row: connect, or the sending address with test and disconnect. Sandbox accounts never send.
+// Same row look as the Accounts card: avatar, name with a sub-line, buttons on the right.
 function gmailAccountHtml(a) {
-  const head = `<b>${esc(a.nickname)}</b>`;
-  if (a.env !== 'production') return `<div class="gm-acc">${head} <span class="hint" style="margin:0">Sandbox accounts don't send buyer emails.</span></div>`;
-  const L = S.gmail?.accounts?.[a.id];
-  if (!L) return `<div class="gm-acc"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${head}<button class="btn small" data-gm-connect="${a.id}" ${S.gmail?.clientId && S.gmail?.hasClientSecret ? '' : 'disabled'}>Connect Gmail</button><span class="hint" style="margin:0">Not connected.</span></div></div>`;
-  const vars = gmVars(a.nickname);
-  return `<div class="gm-acc">
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${head}<span class="hint" style="margin:0">Sends from <b>${esc(L.email)}</b></span>
-      <button class="btn small" data-gm-test="${a.id}">Send test</button>
-      <button class="btn small danger" data-gm-disconnect="${a.id}">Disconnect</button></div>
-    <label class="f" style="margin-top:10px">Subject <input data-gm-subject="${a.id}" maxlength="200" spellcheck="false" value="${esc(L.subject)}" /></label>
-    <label class="f">Body <textarea data-gm-body="${a.id}" rows="8" spellcheck="false">${esc(L.body)}</textarea></label>
-    <p class="hint" style="margin:0 0 8px">Tokens: <code>{buyer}</code> <code>{item}</code> <code>{tracking}</code> <code>{trackingUrl}</code> <code>{courier}</code> <code>{pickup}</code> <code>{seller}</code>. <code>{pickup}</code> is "today or tomorrow" before noon, "tomorrow" after.</p>
-    <div class="gm-preview" style="border:1px solid var(--line, #ddd);border-radius:8px;padding:10px 12px">
-      <div class="hint" style="margin:0 0 4px">Preview</div>
-      <div><b data-gm-psubject="${a.id}">${esc(gmRender(L.subject, vars))}</b></div>
-      <div data-gm-pbody="${a.id}" style="white-space:pre-wrap;margin-top:6px">${esc(gmRender(L.body, vars))}</div>
+  const L = a.env === 'production' ? S.gmail?.accounts?.[a.id] : null;
+  const sub = a.env !== 'production' ? 'Sandbox: no emails' : L ? `Sends from ${esc(L.email)}` : 'Not connected';
+  const badge = L ? ' <span class="badge">Connected</span>' : '';
+  const buttons = a.env !== 'production' ? '' : L
+    ? `<button class="btn small" data-gm-test="${a.id}">Send test</button><button class="btn small danger" data-gm-disconnect="${a.id}">Disconnect</button>`
+    : `<button class="btn small" data-gm-connect="${a.id}">Connect Gmail</button>`;
+  return `<div class="item"><div class="avatar">${esc(a.nickname[0]?.toUpperCase() || '?')}</div>
+    <div class="grow"><b>${esc(a.nickname)}${badge}</b><small>${sub}</small></div>
+    ${buttons}</div>`;
+}
+// The default wording of the two optional lines (kept in step with GMAIL_BRAND_TEXT in store.js). Shown as placeholders.
+const GM_TEXT_DEFAULTS = {
+  feedbackText: 'Once it arrives, a quick bit of feedback on Trade Me would mean a lot.',
+  shopText: 'Shop more from {seller} →',
+};
+// The stored wording, or empty when it is just the default (so the box shows the placeholder).
+const customText = (text, def) => (text && text !== def ? text : '');
+// One connected account's message: subject, body, tokens, the brand controls and a live preview of the HTML email.
+function gmailMsgHtml(a, several) {
+  const L = S.gmail.accounts[a.id];
+  const b = L.brand || {};
+  const id = a.id;
+  // The summary's brand name is the nickname when none is set; show that as the placeholder, not a value.
+  const nameVal = b.name && b.name !== a.nickname ? b.name : '';
+  return `<div class="gm-msg-acc">
+    ${several ? `<p style="margin:14px 0 6px"><b>${esc(a.nickname)}</b></p>` : ''}
+    <label class="f">Subject <input data-gm-subject="${id}" maxlength="200" spellcheck="false" value="${esc(L.subject)}" /></label>
+    <label class="f">Body <textarea data-gm-body="${id}" rows="8" spellcheck="false">${esc(L.body)}</textarea></label>
+    <p class="hint" style="margin:0 0 12px">Tokens: <code>{buyer}</code> <code>{item}</code> <code>{tracking}</code> <code>{trackingUrl}</code> <code>{courier}</code> <code>{pickup}</code> <code>{delivery}</code> <code>{seller}</code>. Tracking details and the Track button are added automatically.</p>
+    <div class="gm-brand">
+      <label class="f">Shop name <input data-gm-bname="${id}" maxlength="40" spellcheck="false" placeholder="${esc(a.nickname)}" value="${esc(nameVal)}" /></label>
+      <label class="f">Brand colour <span class="gm-color"><input type="color" data-gm-bcolor="${id}" value="${esc(b.color)}" /><small>${esc(b.color)}</small></span></label>
+      <label class="f">Background <span class="gm-color"><input type="color" data-gm-bbg="${id}" value="${esc(b.bg)}" /><small>${esc(b.bg)}</small></span></label>
     </div>
+    <div class="chips" style="margin:0 0 14px">
+      <button class="chip ${b.shop ? 'on' : ''}" data-gm-bshop="${id}">Shop more link</button>
+      <input class="gm-btext ${b.shop ? '' : 'hidden'}" data-gm-bshoptext="${id}" maxlength="160" spellcheck="false" placeholder="${esc(GM_TEXT_DEFAULTS.shopText)}" value="${esc(customText(b.shopText, GM_TEXT_DEFAULTS.shopText))}" />
+      <button class="chip ${b.feedback ? 'on' : ''}" data-gm-bfb="${id}">Feedback note</button>
+      <input class="gm-btext ${b.feedback ? '' : 'hidden'}" data-gm-bfbtext="${id}" maxlength="160" spellcheck="false" placeholder="${esc(GM_TEXT_DEFAULTS.feedbackText)}" value="${esc(customText(b.feedbackText, GM_TEXT_DEFAULTS.feedbackText))}" />
+    </div>
+    <iframe class="gm-frame" sandbox="" title="Email preview" data-gm-frame="${id}"></iframe>
   </div>`;
 }
-// The whole card. Credentials and the auto switch are saved as they change; the wording is saved as you type.
+// The whole card: connect rows, the auto switch, then the message (hidden unless auto is on). Status last.
+// The switch saves as it changes; the wording saves as you type.
 function gmailCardHtml() {
   const g = S.gmail || {};
-  const ready = !!(g.clientId && g.hasClientSecret);
+  const accounts = S.accounts || [];
+  const connected = accounts.filter((a) => a.env === 'production' && S.gmail?.accounts?.[a.id]);
+  const msg = connected.length
+    ? connected.map((a) => gmailMsgHtml(a, connected.length > 1)).join('')
+    : '<p class="hint" style="margin:0">Connect Gmail above to write the message.</p>';
   return `
     <div class="card">
       <h2>Buyer emails</h2>
-      <div class="row">
-        <label class="f">Google client ID <input id="gmClientId" spellcheck="false" value="${esc(g.clientId || '')}" placeholder="…apps.googleusercontent.com" /></label>
-        <label class="f">Google client secret <input id="gmClientSecret" type="password" spellcheck="false" autocomplete="off" placeholder="${g.hasClientSecret ? '•••••••• saved — paste to replace' : 'paste secret'}" /></label>
-      </div>
-      <ol class="hint" style="margin:6px 0 12px;padding-left:20px">
-        <li>In Google Cloud Console, create a project and enable the <b>Gmail API</b>.</li>
-        <li>OAuth consent screen: add the scope <code>https://www.googleapis.com/auth/gmail.send</code>. Google shows an "unverified app" warning for your own app; that's expected.</li>
-        <li>Credentials → Create OAuth client ID → type <b>Web application</b>, with this redirect URI: <code>${GM_REDIRECT}</code></li>
-        <li>Add your Gmail address as a test user, then click <b>Publish app</b> so the consent screen says <b>In production</b>. In "Testing", Google expires each connection after 7 days and buyer emails stop without warning.</li>
-      </ol>
-      <label class="ai-auto"><input type="checkbox" id="gmAuto" ${g.auto ? 'checked' : ''} /> <span><b>Email buyers automatically once a parcel has a tracking number</b><small>Only while NZ Post shows no scans for the parcel, so anything already sent through Trade Me is never emailed. Production accounts only, and only sales from after you switch it on.</small></span></label>
-      <p class="hint" id="gmStatus">${ready ? gmStatusText(g) : 'Add the Google client ID and secret above before connecting an account.'}</p>
-      <div class="list">${(S.accounts || []).map(gmailAccountHtml).join('') || '<p class="hint">Add a Trade Me account first.</p>'}</div>
+      <p class="hint">Email buyers their tracking from your Gmail.</p>
+      <div class="list">${accounts.map(gmailAccountHtml).join('') || '<p class="hint">Add a Trade Me account first.</p>'}</div>
+      <label class="ai-auto"><input type="checkbox" id="gmAuto" ${g.auto ? 'checked' : ''} /> <span><b>Send automatically</b><small>Only for parcels NZ Post hasn't scanned yet, and only sales from after you switch it on. Production accounts only.</small></span></label>
+      <div id="gmMsg" class="${g.auto ? '' : 'hidden'}">${msg}</div>
+      <p class="hint" id="gmStatus">${gmStatusText(g)}</p>
     </div>`;
 }
 
@@ -4572,6 +4653,8 @@ function renderSettings() {
       </div>
       <p class="hint">Register an app under My Trade Me → API applications (callback URL <code>https://localhost/trademe-callback</code>). Sandbox needs its own app on tmsandbox.co.nz.</p>
     </div>
+
+    ${gmailCardHtml()}
 
     <div class="card">
       <h2>Product lookup (Trace)</h2>
@@ -4632,6 +4715,23 @@ function renderSettings() {
         <label class="f">Forget results after (days) <input id="gLmKeep" type="number" min="1" max="365" step="1" value="${G().lowestKeepDays}" /></label>
       </div>
       <p class="hint">🔎 Lowest results on Live show how long ago they were checked and fade once they're old, so you know to re-check before pricing off them. Whenever Live loads, Tagline also checks the cheapest match is still for sale: if it sold or was withdrawn, the next cheapest takes over (free, no AI).</p>
+    </div>
+
+    <div class="card">
+      <h2>Label printer</h2>
+      <div class="row">
+        <label class="f">Printer <select id="lPrinter"><option value="">None (preview instead)</option></select></label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label class="f" style="max-width:200px">Label width (mm) <input id="lWidth" type="number" min="20" max="150" step="1" value="${S.label.width}" /></label>
+        <label class="f" style="max-width:200px">Label length (mm) <input id="lLength" type="number" min="20" max="300" step="1" value="${S.label.length}" /></label>
+      </div>
+      <label class="ai-auto"><input type="checkbox" id="lRotate" ${S.label.rotate ? 'checked' : ''} /> <span><b>Print sideways</b><small>Turns the label so the tracking number runs along the long side. Use it for 50 × 80 mm labels.</small></span></label>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn small" id="lTest">Print test label</button>
+        <span class="hint" id="lStatus" style="margin:0"></span>
+      </div>
+      <p class="hint">Any label printer installed on this computer. On a sold row, <b>⋯ → Print label</b> prints the courier label with the buyer's address. With no printer chosen you get a preview instead, and nothing is saved to disk.</p>
     </div>
 
     <div class="card">
@@ -4698,8 +4798,6 @@ function renderSettings() {
       </div>
       <p class="hint" id="fbStatus">${fbStatusText(fb)}</p>
     </div>
-
-    ${gmailCardHtml()}
 
     <div class="card">
       <h2>Updates</h2>
@@ -4769,6 +4867,43 @@ function renderSettings() {
   $('#gStart').onchange = (e) => setG({ startTab: e.target.value });
   $('#gLogin').onchange = (e) => setG({ startOnLogin: e.target.checked });
   $('#gUpd').onchange = (e) => setG({ checkUpdates: e.target.checked });
+
+  // Label printer card: the printer list comes from the OS; a saved printer that isn't listed is kept.
+  const setL = async (patch) => (S = await api.updateSettings({ label: patch }));
+  const lStatus = (text, color = '') => {
+    $('#lStatus').textContent = text;
+    $('#lStatus').style.color = color;
+  };
+  api
+    .listPrinters()
+    .then((list) => {
+      const saved = S.label.printer;
+      const names = [...new Set([...(saved ? [saved] : []), ...list.map((p) => p.name)])];
+      const info = (n) => list.find((p) => p.name === n);
+      $('#lPrinter').insertAdjacentHTML(
+        'beforeend',
+        names.map((n) => `<option value="${esc(n)}" ${n === saved ? 'selected' : ''}>${esc(n)}${info(n)?.isDefault ? ' (default)' : ''}${info(n) ? '' : ' (not found)'}</option>`).join(''),
+      );
+    })
+    .catch((e) => lStatus(`Couldn't list printers: ${e.message}`, 'var(--red)'));
+  $('#lPrinter').onchange = (e) => setL({ printer: e.target.value });
+  const numL = (id, key, min, max) =>
+    ($(id).oninput = debounce((e) => {
+      const v = +e.target.value;
+      if (e.target.value !== '' && v >= min && v <= max) setL({ [key]: Math.round(v) });
+    }, 400));
+  numL('#lWidth', 'width', 20, 150);
+  numL('#lLength', 'length', 20, 300);
+  $('#lRotate').onchange = (e) => setL({ rotate: e.target.checked });
+  $('#lTest').onclick = async () => {
+    lStatus('Printing…');
+    try {
+      const r = await api.printLabel({ test: true });
+      lStatus(r.printer ? `Sent to ${r.printer}` : `Saved a PDF and opened it: ${r.pdf}`, 'var(--green)');
+    } catch (e) {
+      lStatus(e.message, 'var(--red)');
+    }
+  };
   $$('#gNotify [data-n]').forEach(
     (b) =>
       (b.onclick = () => {
@@ -4913,15 +5048,9 @@ function renderSettings() {
     S = await api.updateSettings({ feedback: { style: e.target.value.trim() } });
   };
 
-  // Buyer emails. Credentials and the auto switch save on change; connect, test and disconnect run the Gmail calls.
-  $('#gmClientId').onchange = async (e) => (S = await api.updateSettings({ gmail: { clientId: e.target.value.trim() } }));
-  $('#gmClientSecret').onchange = async (e) => {
-    const v = e.target.value.trim();
-    if (!v) return;
-    S = await api.updateSettings({ gmail: { clientSecret: v } });
-    renderSettings();
-  };
+  // Buyer emails. The auto switch shows or hides the message at once, then saves; connect, test and disconnect run the Gmail calls.
   $('#gmAuto').onchange = async (e) => {
+    $('#gmMsg').classList.toggle('hidden', !e.target.checked);
     S = await api.updateSettings({ gmail: { auto: e.target.checked } });
     renderSettings();
   };
@@ -4961,23 +5090,61 @@ function renderSettings() {
     b.disabled = false;
     b.textContent = label;
   }));
-  // Wording: the preview redraws as you type; the save waits until you pause.
-  const gmPreviewFor = (id) => {
-    const acc = (S.accounts || []).find((a) => a.id === id);
-    const vars = gmVars(acc?.nickname);
-    $(`[data-gm-psubject="${id}"]`).textContent = gmRender($(`[data-gm-subject="${id}"]`).value, vars);
-    $(`[data-gm-pbody="${id}"]`).textContent = gmRender($(`[data-gm-body="${id}"]`).value, vars);
+  // Buyer email wording and brand. Each change saves 250 ms after the last one, then redraws that account's preview.
+  const gmSaves = {};
+  const gmBrandOf = (id) => ({
+    name: $(`[data-gm-bname="${id}"]`).value,
+    color: $(`[data-gm-bcolor="${id}"]`).value,
+    bg: $(`[data-gm-bbg="${id}"]`).value,
+    shop: $(`[data-gm-bshop="${id}"]`).classList.contains('on'),
+    feedback: $(`[data-gm-bfb="${id}"]`).classList.contains('on'),
+    feedbackText: $(`[data-gm-bfbtext="${id}"]`).value,
+    shopText: $(`[data-gm-bshoptext="${id}"]`).value,
+  });
+  const gmPreview = async (id) => {
+    const frame = $(`[data-gm-frame="${id}"]`);
+    if (!frame) return;
+    try {
+      const r = await api.gmailPreview({ accountId: id, subject: $(`[data-gm-subject="${id}"]`).value, body: $(`[data-gm-body="${id}"]`).value, brand: gmBrandOf(id) });
+      frame.srcdoc = r.html;
+    } catch {
+      // Keep the last preview on screen.
+    }
   };
-  $$('[data-gm-subject], [data-gm-body]').forEach((el) => {
-    const id = el.dataset.gmSubject || el.dataset.gmBody;
-    const save = debounce(async () => {
-      S = await api.updateSettings({ gmail: { templates: { [id]: { subject: $(`[data-gm-subject="${id}"]`).value, body: $(`[data-gm-body="${id}"]`).value } } } });
-    }, 500);
+  const gmChanged = (id) => {
+    if (!gmSaves[id]) {
+      gmSaves[id] = debounce(async () => {
+        try {
+          S = await api.updateSettings({ gmail: { templates: { [id]: { subject: $(`[data-gm-subject="${id}"]`).value, body: $(`[data-gm-body="${id}"]`).value } }, brands: { [id]: gmBrandOf(id) } } });
+          gmPreview(id);
+        } catch (err) {
+          toast(err.message);
+        }
+      }, 250);
+    }
+    gmSaves[id]();
+  };
+  $$('[data-gm-subject], [data-gm-body], [data-gm-bname], [data-gm-bfbtext], [data-gm-bshoptext]').forEach((el) => {
+    el.oninput = () => gmChanged(el.dataset.gmSubject || el.dataset.gmBody || el.dataset.gmBname || el.dataset.gmBfbtext || el.dataset.gmBshoptext);
+  });
+  $$('[data-gm-bcolor], [data-gm-bbg]').forEach((el) => {
     el.oninput = () => {
-      gmPreviewFor(id);
-      save();
+      el.nextElementSibling.textContent = el.value;
+      gmChanged(el.dataset.gmBcolor || el.dataset.gmBbg);
     };
   });
+  $$('[data-gm-bshop], [data-gm-bfb]').forEach((b) => {
+    b.onclick = () => {
+      b.classList.toggle('on');
+      // Each chip shows its wording box only while the chip is on.
+      const id = b.dataset.gmBshop || b.dataset.gmBfb;
+      const box = b.dataset.gmBshop ? $(`[data-gm-bshoptext="${id}"]`) : $(`[data-gm-bfbtext="${id}"]`);
+      box.classList.toggle('hidden', !b.classList.contains('on'));
+      gmChanged(id);
+    };
+  });
+  // Each connected account's preview, drawn once on render.
+  $$('[data-gm-frame]').forEach((f) => gmPreview(f.dataset.gmFrame));
 
   api.appVersion().then((v) => $('#appVer') && ($('#appVer').textContent = v)).catch(() => {});
   $('#updCheck').onclick = async () => {

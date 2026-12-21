@@ -14,6 +14,7 @@ const gmail = require('./gmail');
 const mailer = require('./mailer');
 const aiphoto = require('./aiphoto');
 const titlematch = require('./titlematch');
+const { labelHtml } = require('./label');
 
 // Everything logged to History also goes to Discord (when a webhook is set and Activity is on).
 const addHistoryOnly = store.addHistory;
@@ -599,7 +600,7 @@ const loadSales = () => {
 function keepSales(list) {
   const all = loadSales();
   for (const s of list) {
-    const { parcels, pending, status, booked, ...rest } = s;
+    const { parcels, pending, status, booked, address, emailed, gmailReady, ...rest } = s; // address: buyer's personal data, never saved; emailed/gmailReady come from the log each time
     all[String(s.purchaseId || `${s.listingId}-${s.soldDate}`)] = rest;
   }
   fs.writeFileSync(salesFile(), JSON.stringify(all));
@@ -622,8 +623,23 @@ handle('sold:list', async (accountIds) => {
   } catch {}
   return out;
 });
+// Buyer's delivery address as label lines. Field names come from Trade Me's DeliveryAddress; anything
+// missing is skipped rather than failing the whole list.
+function buyerAddress(a) {
+  if (!a || typeof a !== 'object') return null;
+  const t = (v) => String(v ?? '').trim();
+  const country = t(a.Country);
+  const lines = [t(a.Address1), t(a.Address2), t(a.Suburb), [t(a.City), t(a.Postcode)].filter(Boolean).join(' ')];
+  if (country && !/^(new zealand|nz)$/i.test(country)) lines.push(country);
+  const out = lines.filter(Boolean);
+  const name = t(a.Name);
+  return name || out.length ? { name, lines: out } : null;
+}
 async function soldList(accountIds) {
   const out = [];
+  // Buyer emails, looked up once per call: purchases already emailed (ok in the log), and accounts with Gmail connected.
+  const emailed = new Set(store.gmailLog().filter((e) => e.ok).map((e) => String(e.purchaseId)));
+  const linked = store.load().gmail?.accounts || {};
   for (const id of accountIds) {
     const acc = account(id);
     // Listings still live: a sale whose listing isn't among them took the last one (sold out).
@@ -660,11 +676,15 @@ async function soldList(accountIds) {
           pending: !!(i.IsPaymentPending || i.PaymentDetails?.IsPaymentPending),
           // Feedback from the seller's side: on Trade Me already, or left from this app.
           feedbackLeft: !!i.HasSellerPlaceFeedback || store.feedbackOk(i.PurchaseId),
+          // Buyer email: already emailed from the log, and a production account with Gmail connected can send one (Sold ⋯ → Send email…).
+          emailed: emailed.has(String(i.PurchaseId)),
+          gmailReady: !!linked[id] && acc.env === 'production',
           status: SOLD_STATUS[i.Status] || '',
           // Courier booked through Trade Me: its tracking numbers come back here.
           pickup: i.ShippingType === 2,
           booked: !!i.TradeMeShippingBookingId,
           parcels: (i.TrackedParcels || []).map((p) => ({ ref: p.TrackingReference, courier: p.CourierCompanyName || '', url: p.TrackingUrl || '' })).filter((p) => p.ref),
+          address: buyerAddress(i.DeliveryAddress), // for the parcel label only; keepSales strips it
           // For Analytics
           listedDate: tmDate(i.StartDate),
           buyNow: i.BuyNowPrice || null,
@@ -923,6 +943,50 @@ handle('track:status', async (refs) => {
   return out;
 });
 
+// Printers installed on this computer, for Settings → General → Label printer.
+handle('printers:list', async () => (await win.webContents.getPrintersAsync()).map((p) => ({ name: p.name, isDefault: !!p.isDefault })));
+
+// Courier label for one parcel. With a printer chosen it prints there. With none, a test label is saved
+// as a PDF and opened; a real sale is shown in a preview window instead, so the buyer's address is
+// never written to disk.
+const LABEL_SAMPLE = { ref: '00794210393023352342', courier: 'NZ Post', address: { name: 'Sam Example', lines: ['12 Example Street', 'Suburb', 'Wellington 6011'] } };
+handle('label:print', async ({ ref, courier, address, test } = {}) => {
+  const job = test ? LABEL_SAMPLE : { ref, courier, address };
+  if (!/^[A-Za-z0-9]{8,40}$/.test(String(job.ref || ''))) throw new Error("This parcel's tracking number doesn't look right.");
+  const L = store.load().label;
+  const size = { width: Math.min(150, Math.max(20, +L.width || 50)), length: Math.min(300, Math.max(20, +L.length || 80)), rotate: !!L.rotate };
+  const printer = L.printer;
+  const url = 'data:text/html;charset=utf-8,' + encodeURIComponent(labelHtml(job, size));
+  const pageSize = { width: size.width * 1000, height: size.length * 1000 }; // microns
+  const locked = { sandbox: true, contextIsolation: true, javascript: false }; // no scripts, no preload
+  if (!printer && !test) {
+    const pv = new BrowserWindow({ width: Math.round(size.width * 3.78) + 24, height: Math.round(size.length * 3.78) + 24, title: 'Label preview', autoHideMenuBar: true, webPreferences: locked });
+    pv.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    await pv.loadURL(url);
+    return { preview: true };
+  }
+  const w = new BrowserWindow({ show: false, webPreferences: locked });
+  try {
+    await w.loadURL(url);
+    if (printer) {
+      await new Promise((resolve, reject) =>
+        w.webContents.print({ silent: true, deviceName: printer, printBackground: true, margins: { marginType: 'none' }, pageSize }, (ok, reason) =>
+          ok ? resolve() : reject(new Error(`${printer} didn't print the label: ${reason || 'unknown error'}`)),
+        ),
+      );
+      return { printer };
+    }
+    const pdf = await w.webContents.printToPDF({ pageSize, printBackground: true, preferCSSPageSize: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } });
+    const file = path.join(app.getPath('temp'), 'tagline-test-label.pdf');
+    fs.writeFileSync(file, pdf);
+    const err = await shell.openPath(file);
+    if (err) throw new Error(err);
+    return { pdf: file };
+  } finally {
+    w.destroy();
+  }
+});
+
 // New sales and questions → Discord, checked in the background every 3 minutes.
 let polling = false;
 const pollDiscord = async () => {
@@ -959,7 +1023,7 @@ handle('feedback:leave', ({ accountId, purchaseId, listingId, title, picture, te
 
 // Buyer emails: Google's consent page in a popup, for one Trade Me account. Same shape as tm.login().
 // The redirect to localhost is caught before anything loads there, and its code is swapped for a refresh token.
-const GMAIL_REDIRECT = 'http://localhost/gmail-callback'; // register this exact URI on the Google OAuth client
+const GMAIL_REDIRECT = 'http://localhost'; // the bundled Google OAuth client redirects to this (Google sends ?code= to http://localhost/)
 function gmailPopup(clientId) {
   const partition = 'persist:gmail-' + require('crypto').randomUUID(); // fresh session per connect: any Google account can be picked
   return new Promise((resolve, reject) => {
@@ -976,7 +1040,7 @@ function gmailPopup(clientId) {
       else reject(new Error(q.get('error') === 'access_denied' ? 'Gmail connection was cancelled.' : `Google sign-in failed (${q.get('error') || 'no code'}).`));
       return true;
     };
-    popup.webContents.session.webRequest.onBeforeRequest({ urls: [GMAIL_REDIRECT + '*'] }, (d, cb) => {
+    popup.webContents.session.webRequest.onBeforeRequest({ urls: ['http://localhost/*'] }, (d, cb) => {
       cb({ cancel: true });
       check(d.url);
     });
@@ -991,7 +1055,7 @@ handle('gmail:connect', async (accountId) => {
   const acc = account(accountId);
   if (acc.env !== 'production') throw new Error('Buyer emails are for production accounts only.');
   const g = store.gmailConfig();
-  if (!g.clientId || !g.clientSecret) throw new Error('Add the Google client ID and secret in Settings → Buyer emails first.');
+  if (!g.clientId || !g.clientSecret) throw new Error("Google sign-in isn't set up in this build of Tagline.");
   const code = await gmailPopup(g.clientId);
   const r = await gmail.exchangeCode({ clientId: g.clientId, clientSecret: g.clientSecret, code, redirectUri: GMAIL_REDIRECT });
   store.gmailConnect(acc.id, { refreshToken: r.refreshToken, email: r.email });
@@ -1006,6 +1070,49 @@ handle('gmail:disconnect', async (accountId) => {
 });
 // Send a test to the connected address with the saved wording and sample data.
 handle('gmail:test', (accountId) => mailer.test({ acc: account(accountId) }));
+// Settings preview: the email as it would look, from the wording and brand on screen (unsaved edits included),
+// with sample data. Anything not sent falls back to the saved value.
+handle('gmail:preview', ({ accountId, subject, body, brand } = {}) => {
+  const acc = account(accountId);
+  const link = store.gmailAccount(acc.id) || {};
+  const vars = mailer.sample(acc.nickname);
+  return {
+    html: mailer.emailHtml({
+      brand: store.gmailBrand(acc.id, acc.nickname, brand),
+      vars,
+      subject: subject ?? link.subject ?? store.GMAIL_TEMPLATE.subject,
+      body: body ?? link.body ?? store.GMAIL_TEMPLATE.body,
+      listingsUrl: mailer.listingsUrl(acc.memberId),
+    }),
+  };
+});
+
+// Sold ⋯ → Send email…: the preview before anything is sent. The buyer's address stays in this process; the
+// renderer gets the subject, the HTML, the buyer's name and the NZ Post state, never the address.
+handle('gmail:salePreview', async ({ accountId, purchaseId } = {}) => {
+  const acc = account(accountId);
+  const link = mailer.linkFor(acc);
+  const item = await mailer.findSold({ tm, acc, purchaseId });
+  const msg = mailer.buildForItem({ acc, item, link });
+  // Has NZ Post already seen the parcel collected? Then the email's "will be picked up" is out of date. Shown as a note, not a block.
+  let collected = false;
+  try {
+    const t = await nzpostTrack(item.TrackedParcels.find((p) => p.TrackingReference).TrackingReference);
+    collected = mailer.pickedUp(t.events) || !!t.delivered;
+  } catch {
+    // Can't reach NZ Post: say nothing about collection.
+  }
+  return {
+    subject: msg.subject,
+    html: msg.html,
+    toName: msg.toName,
+    collected,
+    pickup: msg.vars.pickup,
+    alreadySent: store.gmailLog().some((e) => e.ok && String(e.purchaseId) === String(purchaseId)),
+  };
+});
+// Sold ⋯ → Send email… → Send. A deliberate manual send: ignores the "since" date and the picked-up check.
+handle('gmail:sendSale', ({ accountId, purchaseId } = {}) => mailer.sendSale({ tm, acc: account(accountId), purchaseId }));
 
 // Desktop notifications for new sales and questions. More than 3 of a kind at once become one summary.
 // Clicking one opens Tagline on Sold or Questions.

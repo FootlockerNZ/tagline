@@ -71,6 +71,15 @@ drag it into Applications to replace the old app. Your settings are kept.
 
 That's it: pick a section, fill in the item and price, and list.
 
+## Printing courier labels
+
+Tagline can print the label for a booked courier parcel on any label printer installed on your computer
+(a thermal printer such as the Phomemo M110 works well). Choose it in **Settings → General → Label
+printer**, with your label width and length (50 × 80 mm is the usual size). Then on a sold item with a
+courier booked, click **⋯ → Print label**, or **Print label** in its tracking window, instead of writing
+the tracking number, courier and address by hand. With no printer chosen, a preview opens instead.
+Buyer addresses are only drawn on the label and are never saved.
+
 ---
 
 ## Buyer emails (optional)
@@ -79,23 +88,17 @@ Tagline can email the buyer once a sale has a courier tracking number, to say th
 up today or tomorrow. It sends from your own Gmail, one per Trade Me account. It is **only sent while NZ
 Post shows no scans for the parcel**, so anything already sent through the Trade Me app is never emailed.
 
-**Setup (once)**
+**Setup**
 
-1. In [Google Cloud Console](https://console.cloud.google.com), create a project and enable the **Gmail API**.
-2. Set up the **OAuth consent screen** and add the scope `https://www.googleapis.com/auth/gmail.send`.
-   Google will show an "unverified app" warning for your own app; that's expected.
-3. Under **Credentials**, create an **OAuth client ID** of type **Web application**, and add this
-   redirect URI: `http://localhost/gmail-callback`.
-4. Add your Gmail address as a **test user**, then click **Publish app** so the consent screen says
-   **In production**. Important: while it's in "Testing", Google expires each connection after 7 days,
-   and buyer emails would stop working without any warning.
-5. In Tagline, go to **Settings → Integrations → Buyer emails**, paste the **Client ID** and **Client
-   secret**, then click **Connect Gmail** on each Trade Me account (a Google popup opens; pick the Gmail
-   account to send from).
-6. Edit the subject and body for each account if you want. The tokens are `{buyer}`, `{item}`,
+There's nothing to create or paste. The Google connection is built into Tagline.
+
+1. Go to **Settings → Integrations → Buyer emails** and click **Connect Gmail** on each Trade Me account.
+   A Google sign-in opens; pick the Gmail account to send from and approve it. Google may show a one-time
+   "unverified app" warning. That's expected, so click through it.
+2. Edit the subject and body for each account if you want. The tokens are `{buyer}`, `{item}`,
    `{tracking}`, `{trackingUrl}`, `{courier}`, `{pickup}` and `{seller}`. The preview shows what
    the buyer will get. **Send test** emails the wording to your own Gmail.
-7. Tick **Email buyers automatically**. Only sales from after you switch it on are considered.
+3. Tick **Email buyers automatically**. Only sales from after you switch it on are considered.
 
 **How it behaves**
 

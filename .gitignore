@@ -8,3 +8,6 @@ settings.json
 *.pem
 *.key
 spikes/
+
+# Google sign-in client for buyer emails (written by the release build from repo secrets)
+src/google-client.json

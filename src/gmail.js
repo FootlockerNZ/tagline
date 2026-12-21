@@ -1,6 +1,23 @@
 // Gmail for buyer emails. Google OAuth (the consent popup lives in main.js) and the Gmail API send.
-// No packages: plain fetch, with the message built as RFC 822 text here. Credentials are passed in,
-// so this file never reads the store.
+// No packages: plain fetch, with the message built as RFC 822 text here. The OAuth client is bundled
+// with the app, so users never enter anything; this file never reads the store.
+
+// Tagline's Google "Desktop app" OAuth client (project tagline-connect). It is kept out of git, in
+// src/google-client.json ({ clientId, clientSecret }), which the release build writes from the
+// GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET repo secrets. A desktop client's secret ships inside the app
+// by design; keeping it out of the public source stops it being flagged and revoked.
+let client = null;
+const clientConfig = () => {
+  if (!client) {
+    try {
+      client = require('./google-client.json');
+    } catch {
+      client = {};
+    }
+  }
+  return { clientId: client.clientId || '', clientSecret: client.clientSecret || '' };
+};
+
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN = 'https://oauth2.googleapis.com/token';
 const REVOKE = 'https://oauth2.googleapis.com/revoke';
@@ -8,6 +25,7 @@ const SEND = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send';
 // gmail.send only: Tagline can send mail from the account, never read it.
 const SCOPE = 'openid email https://www.googleapis.com/auth/gmail.send';
 
+const crypto = require('crypto');
 const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
 
 // The consent page URL. access_type=offline + prompt=consent make Google hand back a refresh token every time.
@@ -60,26 +78,39 @@ const isAscii = (s) => /^[\x20-\x7e]*$/.test(s);
 const encodeWords = (s) => (isAscii(s) ? s : `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=`);
 const fromHeader = (name, email) => (name ? `${isAscii(name) ? `"${name.replace(/["\\]/g, '')}"` : encodeWords(name)} <${email}>` : email);
 
-// Plain-text message, base64 body (so any UTF-8 text survives), CRLF line endings.
-function buildMime({ fromName, fromEmail, to, subject, body }) {
-  const bodyB64 = (Buffer.from(String(body || ''), 'utf8').toString('base64').match(/.{1,76}/g) || []).join('\r\n');
-  return [
+// A body as base64 in 76-character lines (so any UTF-8 text survives), CRLF line endings.
+const b64Lines = (s) => (Buffer.from(String(s || ''), 'utf8').toString('base64').match(/.{1,76}/g) || []).join('\r\n');
+
+// Without html: a plain-text message. With html: multipart/alternative, the text/plain part first, then text/html,
+// so mail clients show the HTML and anything without HTML gets the text.
+function buildMime({ fromName, fromEmail, to, subject, body, html }) {
+  const head = [
     `From: ${fromHeader(oneLine(fromName), oneLine(fromEmail))}`,
     `To: ${oneLine(to)}`,
     `Subject: ${encodeWords(oneLine(subject))}`,
     `Date: ${new Date().toUTCString()}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
+  ];
+  if (!html) {
+    return [...head, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64Lines(body)].join('\r\n');
+  }
+  const boundary = `tagline_${crypto.randomBytes(12).toString('hex')}`;
+  const part = (type, text) => [`--${boundary}`, `Content-Type: ${type}; charset=UTF-8`, 'Content-Transfer-Encoding: base64', '', b64Lines(text)];
+  return [
+    ...head,
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
-    bodyB64,
+    ...part('text/plain', body),
+    ...part('text/html', html),
+    `--${boundary}--`,
+    '',
   ].join('\r\n');
 }
 
 // Sends as the connected Gmail account ('me'). Gmail wants the whole message base64url-encoded in `raw`.
-async function send({ accessToken, fromName, fromEmail, to, subject, body }) {
+async function send({ accessToken, fromName, fromEmail, to, subject, body, html }) {
   if (!/^[^\s@,<>]+@[^\s@,<>]+$/.test(String(to || ''))) throw new Error("The buyer's email address doesn't look right.");
-  const raw = b64url(buildMime({ fromName, fromEmail, to, subject, body }));
+  const raw = b64url(buildMime({ fromName, fromEmail, to, subject, body, html }));
   const res = await fetch(SEND, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });
   if (!res.ok) {
     const j = await res.json().catch(() => ({}));
@@ -88,4 +119,4 @@ async function send({ accessToken, fromName, fromEmail, to, subject, body }) {
   return res.json();
 }
 
-module.exports = { authUrl, exchangeCode, accessToken, revoke, send, buildMime, emailFromIdToken };
+module.exports = { clientConfig, authUrl, exchangeCode, accessToken, revoke, send, buildMime, emailFromIdToken };

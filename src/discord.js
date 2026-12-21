@@ -28,7 +28,7 @@ let queue = Promise.resolve();
 function post(url, payload) {
   queue = queue.then(async () => {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Tagline', ...payload }) });
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Tagline', avatar_url: 'https://raw.githubusercontent.com/FootlockerNZ/tagline/main/build/icon.png', ...payload }) });
       if (res.status === 429) {
         const j = await res.json().catch(() => ({}));
         await new Promise((r) => setTimeout(r, Math.ceil((j.retry_after || 1) * 1000)));

@@ -22,6 +22,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Buyer emails' Google sign-in client lives outside git (src/google-client.json is ignored).
+      # Fail the build rather than ship an app that can't connect Gmail.
+      - name: Write Google sign-in client
+        shell: bash
+        run: node -e "const {GOOGLE_CLIENT_ID:i,GOOGLE_CLIENT_SECRET:s}=process.env; if(!i||!s){console.error('Missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET repo secrets');process.exit(1)} require('fs').writeFileSync('src/google-client.json',JSON.stringify({clientId:i,clientSecret:s}))"
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       - name: Build and publish
         run: npx electron-builder --publish always ${{ matrix.os == 'macos-latest' && '--mac' || '--win' }}
         env:
