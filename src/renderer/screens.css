@@ -196,6 +196,7 @@ button.tr-current:focus-visible { outline: 0; box-shadow: var(--sh-focus); }
 .bar__sum { display: flex; flex: 1; min-width: 0; gap: 0; overflow: hidden; }
 .bar__sum > span { display: grid; padding: 0 16px; border-left: 1px solid var(--line-2); white-space: nowrap; }
 .bar__sum > span:first-child { padding-left: 0; border: 0; }
+.bar__sum > .hint { align-self: center; }
 .bar__sum small { color: var(--ink-3); font-size: 12px; line-height: 16px; }
 .bar__sum b { line-height: 20px; font-variant-numeric: tabular-nums; }
 .bar:has(.bar__sum) { flex-wrap: wrap; }
@@ -417,8 +418,8 @@ button.trk-cell:hover { background: var(--active); }
 .hero > img { width: 58px; height: 58px; border-radius: var(--r-2); object-fit: cover; flex: none; }
 .hero > div { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .hero small { color: var(--ink-3); }
-.done { display: flex; align-items: center; gap: 13px; }
-.done > span { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--green-soft); color: var(--green); }
+.modal-card > .done { display: flex; align-items: center; gap: 13px; }
+.modal-card > .done > span { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--green-soft); color: var(--green); }
 .lp-ai { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
 .modal-card .actions > #edDrop { margin-right: auto; }
 .dp-field { display: grid; gap: 7px; }

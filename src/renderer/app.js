@@ -478,7 +478,7 @@ const NL_STEPS = [
   ['stepProduct', () => !!String(F.name || '').trim()],
   ['stepPhotos', () => F.images.some((i) => i.status === 'ok')],
   ['stepPrice', () => +(F.type === 'buynow' ? F.price : F.start) > 0],
-  ['stepText', () => !!F.title.trim() && F.title.trim().length <= 80 && !!F.desc.trim() && F.desc.length <= 2048],
+  ['stepText', () => !!String(F.name || '').trim() && !!F.title.trim() && F.title.trim().length <= 80 && !!F.desc.trim() && F.desc.length <= 2048],
   ['stepCategory', () => !!F.category.number && F.attrs.every((a) => !a.required || F.attrValues[a.name])],
 ];
 const stepHead = (title, right = '') => `<div class="card__head"><h2 class="step"><i aria-hidden="true"></i>${title}<span class="sr step__state"></span></h2>${right ? `<div class="card__acts">${right}</div>` : ''}</div>`;
@@ -885,7 +885,7 @@ function renderCosts() {
     sum.innerHTML =
       c?.items && !c.error
         ? `<span><small>To list</small><b class="${c.total ? 'paid' : 'free'}">${c.total ? money(c.total) : 'Free'}</b></span>${(F.payout || []).map((t) => `<span><small>${t.label} payout</small><b>${money(t.net)}</b></span>`).join('')}`
-        : '';
+        : `<p class="hint">${$('.hint', box)?.innerHTML || ''}</p>`;
 }
 function costsHtml(c) {
   const note = (t, cls = '') => `<p class="hint ${cls}">${t}</p>`;
@@ -4174,7 +4174,7 @@ function renderSold() {
               !items.length
                 ? UI.empty(SOLD.q ? 'Nothing matches that search' : `No sales in the last ${SOLD.days} days`, '', { icon: SOLD.q ? 'search' : 'dollar' })
                 : `<div class="tbl tbl--sold">
-                    <div class="trow trow--head"><span></span><span>Listing</span><span>Sold</span><span class="r">Total</span><span class="r">Fees</span><span class="r">Payout</span><span>Shipping</span><span></span></div>
+                    <div class="trow trow--head"><span></span><span>Listing</span><span>Sold</span><span class="r" title="What the buyer paid, and how">Total</span><span class="r">Fees</span><span class="r">Payout</span><span>Shipping</span><span></span></div>
                     ${items.map(row).join('')}
                   </div>`
             }

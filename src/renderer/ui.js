@@ -646,7 +646,10 @@ const UI = (() => {
     };
     const draw = () => {
       const words = inp.value.toLowerCase().split(/\s+/).filter(Boolean);
-      found = items.filter((i) => words.every((w) => `${i.label} ${i.group} ${i.words || ''}`.toLowerCase().includes(w)));
+      const all = items.filter((i) => words.every((w) => ` ${i.label} ${i.group} ${i.words || ''}`.toLowerCase().includes(` ${w}`)));
+      // What you typed starting a name comes first ("sold" means Sold, not Relist's "unsold").
+      const first = (i) => !words.length || i.label.toLowerCase().startsWith(words[0]);
+      found = [...all.filter(first), ...all.filter((i) => !first(i))];
       let g = '';
       list.innerHTML = found.length
         ? found.map((i, n) => `${i.group !== g ? `<div class="cmdk__group">${text((g = i.group))}</div>` : ''}<div class="menu__item" role="option" id="cmdk-${n}" data-n="${n}">${icon(i.icon, 17)}<span>${text(i.label)}</span></div>`).join('')
