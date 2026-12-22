@@ -1,4 +1,4 @@
-/* global api */
+/* global api, icon, UI */
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -12,26 +12,26 @@ let S; // public settings
 let current = 'new';
 
 /* ---------- helpers ---------- */
-function toast(msg, ms = 2200) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(t._h);
-  t._h = setTimeout(() => t.classList.remove("show"), ms);
-}
+// Short messages at the bottom of the window. Errors stay longer and look different.
+const toast = (msg, ms = 2600) => UI.toast(msg, ms);
+const toastError = (msg, ms = 6000) => UI.toast(msg, ms, true);
 let modalOnClose = null;
 function modal(html) {
   modalOnClose = null;
   $('#modalCard').classList.remove('ai-wide', 'dp-wide', 'mail-wide');
   delete $('#modalCard').dataset.job;
+  const wasHidden = $('#modal').classList.contains('hidden');
   $('#modalCard').innerHTML = html;
+  $('#modalCard').scrollTop = 0;
   $('#modal').classList.remove('hidden');
+  UI.dialogOpened(wasHidden);
   return $('#modalCard');
 }
 const closeModal = () => {
   $('#modal').classList.add('hidden');
   const f = modalOnClose;
   modalOnClose = null;
+  UI.dialogClosed();
   f?.();
 };
 // Character counter: "12/80" normally; over the limit it turns into a red bubble and the field goes red. Returns true when over.
@@ -48,7 +48,7 @@ function ask({ title, body = '', ok = 'OK', danger = false }) {
   return new Promise((resolve) => {
     const card = modal(`
       <h3>${esc(title)}</h3>
-      ${body ? `<p class="hint" style="font-size:14px;margin:0">${esc(body)}</p>` : ''}
+      ${body ? `<p class="hint pre">${esc(body)}</p>` : ''}
       <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" id="go">${esc(ok)}</button></div>`);
     modalOnClose = () => resolve(false);
     $('#cancel', card).onclick = closeModal;
@@ -124,13 +124,24 @@ function toJpeg(src, max = 2000) {
 }
 
 function renderNav() {
-  $$('.nav > button').forEach((b) => b.classList.toggle('active', b.dataset.view === current));
+  $$('#nav > button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === current);
+    b.dataset.view === current ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+  });
   $('#envTag').textContent = S.env === 'sandbox' ? 'Sandbox mode' : 'Resale desk';
   const n = envAccounts().length;
   $('#navAccount').textContent = n ? `${n} account${n > 1 ? 's' : ''} connected` : 'No account connected';
 }
 
 function go(v) {
+  if (v !== current) {
+    UI.closePop();
+    UI.forgetFocus();
+    view.scrollTop = 0;
+    view.classList.remove('enter');
+    void view.offsetWidth;
+    view.classList.add('enter');
+  }
   current = v;
   renderNav();
   ({ new: renderNew, live: renderLive, relist: renderRelist, sold: renderSold, marketplace: renderMarketplace, questions: renderQuestions, analytics: renderAnalytics, history: renderHistory, defaults: renderDefaults, settings: renderSettings })[v]();
@@ -199,12 +210,32 @@ api.onActivity((kinds) => {
   if (kinds.includes('questions')) dataChanged('questions');
 });
 
+/* ---------- shared page pieces ---------- */
+// Every page starts the same way: its name, then what you can do on it, on the right.
+const pageHead = (title, acts = '') => `<header class="head"><h1>${title}</h1>${acts ? `<div class="head__acts">${acts}</div>` : ''}</header>`;
+const refreshBtn = (id, loading, disabled = loading) => `<button class="btn ${loading ? 'is-busy' : ''}" id="${id}" ${disabled ? 'disabled' : ''}>${icon('refresh')}${loading ? 'Loading…' : 'Refresh'}</button>`;
+const accountOptions = (accs, value, all = false) =>
+  `${all ? `<option value="all" ${value === 'all' ? 'selected' : ''}>All accounts</option>` : ''}${accs.map((a) => `<option value="${a.id}" ${a.id === value ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}`;
+// The "select all" box: ticked when everything is, a dash when only some are.
+const tickAll = (box, n, all) => {
+  if (!box) return;
+  box.checked = !!n && n === all;
+  box.indeterminate = !!n && n < all;
+};
+const thumb = (src) => (src ? `<img src="${esc(src)}" alt="" loading="lazy"/>` : `<span class="rl-noimg">${icon('package', 18, 1.6)}</span>`);
+const loadFailed = (msg) => UI.empty("Couldn't load this", esc(msg), { bad: true });
+const noAccounts = () => UI.empty('No account connected', 'Connect an account in Settings.', { icon: 'user', action: '<button class="btn primary" data-goto="settings">Open Settings</button>' });
+// Money in the big figures gets thousands commas.
+const bigMoney = (n) => (n < 0 ? '−$' : '$') + Math.abs(n || 0).toLocaleString('en-NZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const stat = (label, value, sub = '', cls = '') => `<div class="${cls}"><span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+const waiting = (text = '') => `<div class="waiting"><div class="spinner"></div>${text}</div>`;
+
 /* ---------- category picker (shared) ---------- */
 function categoryPicker(root, initial, onPick) {
   root.innerHTML = `
-    <label class="f">Category <input class="cat-q" placeholder="Search e.g. mens sneakers" /></label>
-    <p class="hint cat-cur">${initial?.number ? `Selected: <b>${esc(initial.path)}</b> <code>${esc(initial.number)}</code>` : 'No category selected'}</p>
-    <div class="results hidden"></div>`;
+    <label class="f">Category <input class="cat-q" placeholder="Search e.g. mens sneakers" autocomplete="off" /></label>
+    <div class="results hidden"></div>
+    <p class="hint cat-cur">${initial?.number ? `Selected: <b>${esc(initial.path)}</b> <code>${esc(initial.number)}</code>` : 'No category selected'}</p>`;
   const out = $('.results', root);
   $('.cat-q', root).addEventListener(
     'input',
@@ -216,13 +247,15 @@ function categoryPicker(root, initial, onPick) {
       try {
         const r = await api.searchCategories(S.env, q);
         out.innerHTML = r.length
-          ? r.map((c) => `<div data-n="${esc(c.number)}" data-p="${esc(c.path)}">${esc(c.path)}<small>${esc(c.number)}</small></div>`).join('')
+          ? r.map((c) => `<button type="button" data-n="${esc(c.number)}" data-p="${esc(c.path)}">${esc(c.path)}<small>${esc(c.number)}</small></button>`).join('')
           : '<div><small>No matches</small></div>';
       } catch (err) {
         out.innerHTML = `<div><small>${esc(err.message)}</small></div>`;
       }
     }, 300),
   );
+  $('.cat-q', root).addEventListener('keydown', (e) => e.key === 'ArrowDown' && UI.moveFocus(e, $$('button', out), 'v'));
+  out.addEventListener('keydown', (e) => UI.moveFocus(e, $$('button', out), 'v'));
   out.addEventListener('click', (e) => {
     const d = e.target.closest('[data-n]');
     if (!d) return;
@@ -277,7 +310,7 @@ const payChipsHtml = (pay, avail) =>
         `<label class="chip ${pay[k] ? 'on' : ''}"><input type="checkbox" data-pay="${k}" ${pay[k] ? 'checked' : ''}/>${l}${PAY_FEES[k] ? ` <span class="fee">${PAY_FEES[k]}%</span>` : ''}</label>`,
     )
     .join('') +
-  `<p class="hint" style="width:100%;margin:6px 0 0">Ping ${PAY_FEES.ping}% and Afterpay ${PAY_FEES.afterpay}% are taken from what the buyer pays, shipping included. Cash has no fee.${
+  `<p class="hint">Ping ${PAY_FEES.ping}% and Afterpay ${PAY_FEES.afterpay}% are taken from what the buyer pays, shipping included. Cash has no fee.${
     avail && !avail.afterpay ? ' Afterpay isn\'t set up on this account, so it\'s not offered.' : ''
   }</p>`;
 
@@ -440,125 +473,143 @@ const vars = () => ({
   ...shipVars(P().shipping),
 });
 
+// New listing's cards run in the order you fill them in. Each heading shows its number, then a tick once it's done.
+const NL_STEPS = [
+  ['stepProduct', () => !!String(F.name || '').trim()],
+  ['stepPhotos', () => F.images.some((i) => i.status === 'ok')],
+  ['stepPrice', () => +(F.type === 'buynow' ? F.price : F.start) > 0],
+  ['stepText', () => !!F.title.trim() && F.title.trim().length <= 80 && !!F.desc.trim() && F.desc.length <= 2048],
+  ['stepCategory', () => !!F.category.number && F.attrs.every((a) => !a.required || F.attrValues[a.name])],
+];
+const stepHead = (title, right = '') => `<div class="card__head"><h2 class="step"><i aria-hidden="true"></i>${title}<span class="sr step__state"></span></h2>${right ? `<div class="card__acts">${right}</div>` : ''}</div>`;
+function renderSteps() {
+  if (!F || current !== 'new') return;
+  for (const [id, done] of NL_STEPS) {
+    const el = $('#' + id);
+    if (!el) return;
+    const ok = !!done();
+    el.classList.toggle('is-done', ok);
+    $('.step__state', el).textContent = ok ? ' (done)' : '';
+  }
+}
+
 function renderNew() {
   F ||= freshForm();
   if (!envAccounts().some((a) => a.id === F.accountId)) F.accountId = envAccounts()[0]?.id || null;
   const accs = envAccounts();
   view.innerHTML = `
-  <h1>New listing</h1>
-  <div class="top-picks">
-    <div class="seg wrap-seg" id="profileSeg">
-      ${profList(F.accountId).map((p) => `<button data-p="${esc(p.id)}" class="${p.id === F.profileId ? 'on' : ''}">${esc(p.name)}</button>`).join('')}
-    </div>
-    <div class="acct-pick">
-      <span>List as</span>
-      ${
-        accs.length
-          ? `<select id="accountSel">${accs.map((a) => `<option value="${a.id}" ${a.id === F.accountId ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}</select>`
-          : '<a href="#" data-goto="settings">Connect an account</a>'
-      }
-    </div>
-    <button class="btn small" id="importBtn" title="Copy one of your Trade Me listings into this form to list it again">⇩ Import listing</button>
+  ${pageHead(
+    'New listing',
+    `<div class="acct-pick"><span>List as</span>${
+      accs.length ? `<select id="accountSel" aria-label="List as">${accountOptions(accs, F.accountId)}</select>` : '<a href="#" data-goto="settings">Connect an account</a>'
+    }</div>
+    <button class="btn" id="importBtn" title="Copy one of your Trade Me listings into this form to list it again">${icon('download')}Import listing</button>`,
+  )}
+  <div class="seg wrap-seg nl-sections" id="profileSeg" aria-label="Listing section">
+    ${profList(F.accountId).map((p) => `<button data-p="${esc(p.id)}" class="${p.id === F.profileId ? 'on' : ''}">${esc(p.name)}</button>`).join('')}
   </div>
   <div class="grid">
-    <div>
-      <div class="card">
-        <h2>Product</h2>
-        <div class="sku-wrap" style="margin-bottom:12px">
-          <input id="sku" placeholder="SKU, product name or a Trade Me listing link to import" value="${esc(F.query ?? F.sku)}" spellcheck="false" autofocus />
-          <span id="brandBadge" class="badge other">Enter a SKU</span>
+    <div class="nl-main">
+      <section class="card" id="stepProduct">
+        ${stepHead('Product')}
+        <div class="stack">
+          <div class="sku-wrap">
+            ${icon('search', 20)}
+            <input id="sku" placeholder="SKU, product name or a Trade Me listing link to import" value="${esc(F.query ?? F.sku)}" spellcheck="false" autocomplete="off" autofocus />
+            <span id="brandBadge" class="badge other">Enter a SKU</span>
+          </div>
+          <div id="traceBox"></div>
+          <div class="row nl-name">
+            <label class="f">Model / name <input id="name" value="${esc(F.name)}" placeholder="e.g. Dunk Low Panda" /></label>
+            <label class="f"><span>Size (US)</span><span class="counter" id="euHint"></span><input id="size" value="${esc(F.size)}" placeholder="10, 8W or EU 44" /></label>
+          </div>
+          <div class="row three">
+            <label class="f">Brand
+              <select id="brand">
+                <option value="">Auto-detect</option>
+                ${Object.entries(BRAND_LABELS).map(([k, v]) => `<option value="${k}" ${F.brand === k ? 'selected' : ''}>${v}</option>`).join('')}
+              </select>
+            </label>
+            <label class="f" id="customBrandWrap"><span>Brand name <span class="f__note">(used in title)</span></span><input id="customBrand" value="${esc(F.customBrand)}" placeholder="e.g. Jordan" /></label>
+            <label class="f">Condition
+              <select id="condition"><option value="new">Brand new</option><option value="used">Used</option></select>
+            </label>
+          </div>
         </div>
-        <div id="traceBox" style="margin-bottom:12px"></div>
-        <div class="row">
-          <label class="f">Brand
-            <select id="brand">
-              <option value="">Auto-detect</option>
-              ${Object.entries(BRAND_LABELS).map(([k, v]) => `<option value="${k}" ${F.brand === k ? 'selected' : ''}>${v}</option>`).join('')}
-            </select>
+      </section>
+
+      <section class="card" id="stepPhotos">
+        ${stepHead('Photos', `<span class="section__note" id="imgCount"></span><button class="btn small" id="aiPhotoBtn" title="Put the product into this section's reference photo with AI">${icon('sparkles')}Make AI photo</button>`)}
+        <div class="images" id="images"></div>
+        <input type="file" id="file" accept="image/*" multiple hidden />
+        <div class="nl-url">
+          <span class="input">${icon('link')}<input id="imgUrl" placeholder="Paste an image URL and press Enter" /></span>
+          <p class="hint">First photo is the main one. Drag in your own photos too.</p>
+        </div>
+      </section>
+
+      <section class="card" id="stepPrice">
+        ${stepHead('Price', '<div class="seg" id="typeSeg" aria-label="Listing type"><button data-v="buynow">Buy Now only</button><button data-v="auction">Auction</button></div>')}
+        <div class="stack">
+          <div class="row three" id="priceBox">
+            <div id="priceRow"></div>
+            <label class="f">Duration <select id="duration"></select></label>
+          </div>
+          <div id="suggest"></div>
+          <details class="extras" id="extrasBox" ${F.extras.promotionId > 1 || F.extras.customEnd || F.extras.subtitle ? 'open' : ''}>
+            <summary>Extras <span id="extrasSum"></span></summary>
+            <div id="extras"></div>
+          </details>
+        </div>
+      </section>
+
+      <section class="card" id="stepText">
+        ${stepHead('Listing', `<button class="btn small ghost" id="resetText">${icon('undo')}Reset to template</button>`)}
+        <div class="stack">
+          <label class="f">Title <span class="counter" id="titleCount"></span>
+            <input id="title" value="${esc(F.title)}" />
           </label>
-          <label class="f" id="customBrandWrap">Brand name (used in title) <input id="customBrand" value="${esc(F.customBrand)}" placeholder="e.g. Jordan" /></label>
-        </div>
-        <div class="row">
-          <label class="f">Model / name <input id="name" value="${esc(F.name)}" placeholder="e.g. Dunk Low Panda" /></label>
-        </div>
-        <div class="row">
-          <label class="f"><span>Size (US) <span class="counter" id="euHint"></span></span><input id="size" value="${esc(F.size)}" placeholder="10, 8W or EU 44" /></label>
-          <label class="f">Condition
-            <select id="condition"><option value="new">Brand new</option><option value="used">Used</option></select>
+          <label class="f">Description <span class="counter" id="descCount"></span>
+            <textarea id="desc" rows="8">${esc(F.desc)}</textarea>
           </label>
+          <p class="hint">Title and description fill from your templates until you edit them.</p>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
-        <h2>Listing</h2>
-        <label class="f" style="margin-bottom:12px">Title <span class="counter" id="titleCount"></span>
-          <input id="title" value="${esc(F.title)}" />
-        </label>
-        <label class="f">Description <span class="counter" id="descCount"></span>
-          <textarea id="desc" rows="8">${esc(F.desc)}</textarea>
-        </label>
-        <p class="hint">Title and description fill from your templates until you edit them. <a href="#" id="resetText">Reset to template</a></p>
-      </div>
-
-      <div class="card">
-        <h2>Price</h2>
-        <div class="seg" id="typeSeg" style="margin-bottom:14px">
-          <button data-v="buynow">Buy Now only</button><button data-v="auction">Auction</button>
+      <section class="card" id="stepCategory">
+        ${stepHead('Category & details')}
+        <div class="stack">
+          <div id="catPicker"></div>
+          <div id="attrs"></div>
         </div>
-        <div class="row" id="priceRow"></div>
-        <div id="suggest"></div>
-        <div class="row">
-          <label class="f">Duration <select id="duration"></select></label>
-        </div>
-        <details class="extras" id="extrasBox" ${F.extras.promotionId > 1 || F.extras.customEnd || F.extras.subtitle ? 'open' : ''}>
-          <summary>Extras <span id="extrasSum"></span></summary>
-          <div id="extras"></div>
-        </details>
-      </div>
-
-      <div class="card">
-        <h2>Category & details</h2>
-        <div id="catPicker"></div>
-        <div id="attrs" style="margin-top:14px"></div>
-      </div>
+      </section>
     </div>
 
-    <div>
-      <div class="card">
-        <h2>Photos <span style="float:right;text-transform:none;letter-spacing:0" id="imgCount"></span></h2>
-        <div class="images" id="images"></div>
-        <div class="row" style="margin-top:12px">
-          <input id="imgUrl" placeholder="Paste an image URL and press Enter" />
-        </div>
-        <input type="file" id="file" accept="image/*" multiple hidden />
-        <div style="display:flex;gap:10px;align-items:center;margin-top:10px">
-          <button class="btn small" id="aiPhotoBtn" title="Put the product into this section's reference photo with AI">✨ Make AI photo</button>
-          <p class="hint" style="margin:0;flex:1">First photo is the main one. Drag in your own photos too.</p>
-        </div>
-      </div>
-      <div class="card">
-        <h2>Payment</h2>
+    <aside class="nl-side">
+      <section class="card cost-card">
+        <div class="card__head"><h2>Costs and payout</h2></div>
+        <div id="costs"></div>
+      </section>
+      <section class="card">
+        <div class="card__head"><h2>Payment</h2></div>
         <div class="chips" id="payChips">
           ${payChipsHtml(F.payment, acctPay[F.accountId])}
         </div>
-        <div class="seg" id="offerSeg" style="margin-top:12px">
+        <div class="seg nl-offers" id="offerSeg" aria-label="Offers">
           <button data-v="0" class="${F.allowOffers ? '' : 'on'}">No offers</button>
           <button data-v="1" class="${F.allowOffers ? 'on' : ''}">Allow offers</button>
         </div>
         <p class="hint">Allow offers turns on Trade Me's Make an Offer, so buyers can offer under your price.</p>
-      </div>
-      <div class="card">
-        <h2>Shipping <a href="#" id="shipEdit" style="float:right;text-transform:none;letter-spacing:0;font-weight:400"></a></h2>
+      </section>
+      <section class="card">
+        <div class="card__head"><h2>Shipping</h2><button class="btn small ghost" id="shipEdit"></button></div>
         <div id="shipBody"></div>
-      </div>
-      <div class="card cost-card">
-        <h2>Costs</h2>
-        <div id="costs"></div>
-      </div>
-    </div>
+      </section>
+    </aside>
   </div>
   <div class="bar">
-    <div class="msg" id="msg"></div>
+    <div class="msg" id="msg" role="status"></div>
+    <div class="bar__sum" id="barSum"></div>
     <button class="btn ghost" id="clear">Clear</button>
     <button class="btn" id="check">Check listing</button>
     <button class="btn primary" id="listBtn">List on Trade Me</button>
@@ -620,7 +671,7 @@ function renderNew() {
   const skuOrImport = (v) => {
     if (/^\s*https?:\/\/(www\.)?(trademe|tmsandbox)\.co\.nz\/\S*\d{8,12}/i.test(v)) {
       $('#sku').value = '';
-      return importListing(v.trim()).catch((err) => toast(err.message));
+      return importListing(v.trim()).catch((err) => toastError(err.message));
     }
     newQuery(v);
     lookup();
@@ -647,8 +698,8 @@ function renderNew() {
     }),
   );
   // Any change in the form may change the fees; re-price shortly after typing stops.
-  $('.grid').addEventListener('input', () => costsSoon());
-  $('.grid').addEventListener('change', () => costsSoon());
+  $('.grid').addEventListener('input', () => (costsSoon(), renderSteps()));
+  $('.grid').addEventListener('change', () => (costsSoon(), renderSteps()));
   $('#payChips').addEventListener('change', (e) => {
     const k = e.target.dataset.pay;
     F.payment[k] = e.target.checked;
@@ -693,6 +744,7 @@ function renderNew() {
   applyAccountPayments();
   if (F.category.number && !F.catInfo) loadAttrs();
   else costsSoon();
+  renderSteps();
 }
 
 /* durations + extras + costs */
@@ -723,8 +775,8 @@ function extrasHtml(x, info, { perListing }) {
       </label>
     </div>
     <div class="row">
-      <label class="chip ${x.customEnd ? 'on' : ''}" style="align-self:end;justify-content:center">
-        <input type="checkbox" data-x="customEnd" ${x.customEnd ? 'checked' : ''}/>Custom closing time ${fees.EndDate ? `<span class="fee">+${money(fees.EndDate)}</span>` : ''}
+      <label class="switch-row boxed"><span><b>Custom closing time ${fees.EndDate ? `<span class="fee">+${money(fees.EndDate)}</span>` : ''}</b></span>
+        <input type="checkbox" role="switch" data-x="customEnd" ${x.customEnd ? 'checked' : ''}/>
       </label>
       ${
         perListing
@@ -740,7 +792,6 @@ function bindExtras(root, x, onChange) {
       const k = el.dataset.x;
       x[k] = el.type === 'checkbox' ? el.checked : k === 'promotionId' ? +el.value : el.value;
       if (k === 'customEnd') {
-        el.closest('.chip').classList.toggle('on', el.checked);
         $$('[data-x="endAt"],[data-x="endTime"]', root).forEach((i) => (i.disabled = !el.checked));
       }
       onChange();
@@ -806,46 +857,67 @@ function payoutHtml(c) {
       c.total ? ['Listing fees', '−' + money(c.total)] : null,
       post ? ['Courier (you pay)', '−' + money(post)] : null,
     ].filter(Boolean);
-    return `<div class="payout">
-      <span class="payout-label">${PAY_LABELS[k]}</span>
-      <b>${money(Math.max(0, net))}</b>
-      <div class="payout-lines">${lines.map(([a, b]) => `<div><span>${a}</span><span>${b}</span></div>`).join('')}</div>
-    </div>`;
+    return { label: PAY_LABELS[k], net: Math.max(0, net), lines };
   });
-  return `<h3 class="payout-title">You'd get</h3><div class="payouts">${tiles.join('')}</div>
-    ${ship && methods.some((k) => k !== 'cash') ? `<p class="hint" style="margin-top:8px">Ping and Afterpay assume ${money(ship)} ${esc(shipOpt.method.toLowerCase())}. Cash assumes pickup.</p>` : ''}`;
+  const top = Math.max(...tiles.map((t) => t.net));
+  F.payout = tiles; // the bottom bar shows the same figures
+  return `<div class="payouts"><h3>You'd get</h3>${tiles
+    .map(
+      (t) => `<details class="payout"><summary><span>${t.label}</span><b class="${t.net === top ? 'best' : ''}">${money(t.net)}</b></summary>
+      <div class="payout-lines">${t.lines.map(([a, b]) => `<div><span>${a}</span><span>${b}</span></div>`).join('')}</div>
+    </details>`,
+    )
+    .join('')}</div>
+    ${ship && methods.some((k) => k !== 'cash') ? `<p class="hint">Ping and Afterpay assume ${money(ship)} ${esc(shipOpt.method.toLowerCase())}. Cash assumes pickup.</p>` : ''}`;
 }
 
 function renderCosts() {
   const box = $('#costs');
   if (!box) return;
   const c = F.costs;
-  if (!F.accountId) return (box.innerHTML = '<p class="hint" style="margin:0">Connect an account to see fees.</p>');
-  if (!F.category.number) return (box.innerHTML = '<p class="hint" style="margin:0">Pick a category to see fees.</p>');
-  if (c?.needPrice) return (box.innerHTML = '<p class="hint" style="margin:0">Enter a price to see fees and your payout.</p>');
-  if (!c || (c.loading && !c.items)) return (box.innerHTML = '<p class="hint" style="margin:0">Checking fees…</p>');
-  if (c.error) return (box.innerHTML = `<p class="hint" style="margin:0;color:var(--red)">${esc(c.error)}</p>`);
-  box.innerHTML = `
-    <div class="cost-total ${c.total ? 'paid' : 'free'}">
-      <span>To list</span><b>${c.total ? money(c.total) : 'Free'}</b>
-    </div>
-    ${c.items.length ? `<div class="summary" style="margin-top:12px">${c.items.map((i) => `<div>${esc(i.label)} <b>${money(i.amount)}</b></div>`).join('')}</div>` : ''}
-    ${c.successFee != null && c.salePrice ? `<p class="hint">If it sells for ${money(c.salePrice)}, Trade Me's success fee is <b style="color:var(--text)">${money(c.successFee)}</b>.</p>` : ''}
+  const open = $$('.payout[open] summary span', box).map((x) => x.textContent); // keep opened breakdowns open
+  F.payout = null;
+  box.innerHTML = costsHtml(c);
+  $$('.payout', box).forEach((d) => (d.open = open.includes($('summary span', d).textContent)));
+  // Always in view: what listing costs now, and what you'd take home per payment method.
+  const sum = $('#barSum');
+  if (sum)
+    sum.innerHTML =
+      c?.items && !c.error
+        ? `<span><small>To list</small><b class="${c.total ? 'paid' : 'free'}">${c.total ? money(c.total) : 'Free'}</b></span>${(F.payout || []).map((t) => `<span><small>${t.label} payout</small><b>${money(t.net)}</b></span>`).join('')}`
+        : '';
+}
+function costsHtml(c) {
+  const note = (t, cls = '') => `<p class="hint ${cls}">${t}</p>`;
+  if (!F.accountId) return note('Connect an account to see fees.');
+  if (!F.category.number) return note('Pick a category to see fees.');
+  if (c?.needPrice) return note('Enter a price to see fees and your payout.');
+  if (!c || (c.loading && !c.items)) return note('Checking fees…');
+  if (c.error) return note(esc(c.error), 'err-text');
+  return `<div class="stack ${c.loading ? 'is-stale' : ''}">
+    <div class="cost-total ${c.total ? 'paid' : 'free'}"><span>To list</span><b>${c.total ? money(c.total) : 'Free'}</b></div>
+    ${c.items.length ? `<div class="summary">${c.items.map((i) => `<div>${esc(i.label)} <b>${money(i.amount)}</b></div>`).join('')}</div>` : ''}
     ${payoutHtml(c)}
-    ${c.insufficient ? '<p class="hint" style="color:var(--red)">Your Trade Me balance is too low to cover these fees.</p>' : ''}
-    ${c.loading ? '<p class="hint">Updating…</p>' : ''}`;
+    ${c.successFee != null && c.salePrice ? note(`If it sells for ${money(c.salePrice)}, Trade Me's success fee is <b>${money(c.successFee)}</b>.`) : ''}
+    ${c.insufficient ? note('Your Trade Me balance is too low to cover these fees.', 'err-text') : ''}
+    ${c.loading ? note('Updating…') : ''}</div>`;
 }
 
 function renderPrice() {
   $$('#typeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.v === F.type));
   const field = (key, label, ph, req) =>
-    `<label class="f"><span>${label}${req ? ' <span class="req">*</span>' : ''}</span><input type="number" min="0" step="0.01" data-k="${key}" value="${esc(F[key])}" placeholder="${ph}" /></label>`;
+    `<label class="f"><span>${label}${req ? ' <span class="req">*</span>' : ''}</span>${
+      key === 'quantity'
+        ? UI.field(`type="number" min="1" step="1" data-k="${key}" value="${esc(F[key])}" placeholder="${ph}"`, { step: true })
+        : UI.field(`type="number" min="0" step="0.01" data-k="${key}" value="${esc(F[key])}" placeholder="${ph}"`, { pre: '$' })
+    }</label>`;
   $('#priceRow').innerHTML =
     F.type === 'buynow'
-      ? field('price', 'Buy Now price ($)', '250', true) + field('quantity', 'Quantity', '1', true)
-      : field('start', 'Start price ($)', '1', true) + field('buyNow', 'Buy Now ($)', 'optional') + field('reserve', 'Reserve ($)', 'optional');
+      ? field('price', 'Buy Now price', '250', true) + field('quantity', 'Quantity', '1', true)
+      : field('start', 'Start price', '1', true) + field('buyNow', 'Buy Now', 'optional') + field('reserve', 'Reserve', 'optional');
   $$('#priceRow input').forEach((i) => i.addEventListener('input', (e) => ((F[e.target.dataset.k] = e.target.value), updateShipOnce())));
   updateShipOnce();
+  renderSteps();
 }
 const updateShipOnce = () => {
   const el = $('#shipOnce');
@@ -853,6 +925,14 @@ const updateShipOnce = () => {
 };
 
 // Shipping card on the listing page: a summary, or an editor for this listing only.
+const shipRows = (list) =>
+  list
+    .map(
+      (s, i) => `<div class="ship-row"><input data-i="${i}" data-k="method" value="${esc(s.method)}" placeholder="Method e.g. Nationwide courier" aria-label="Shipping method"/>
+        ${UI.field(`data-i="${i}" data-k="price" type="number" step="0.01" value="${esc(s.price)}" placeholder="0" aria-label="Price"`, { pre: '$' })}
+        <button class="btn ghost icon-btn" data-rm="${i}" title="Remove this option">${icon('x')}</button></div>`,
+    )
+    .join('');
 const PICKUP_LABELS = { 1: 'Allowed', 2: 'Required', 3: 'No pickups' };
 function renderShipCard() {
   const box = $('#shipBody');
@@ -864,8 +944,8 @@ function renderShipCard() {
     box.innerHTML = `<div class="summary">
       ${sh.shipping.filter((s) => s.method).map((s) => `<div>${esc(s.method)} <b>${dollars(s.price)}</b></div>`).join('') || '<div>No shipping options set</div>'}
       <div>Pickup <b>${PICKUP_LABELS[sh.pickup]}</b></div>
-      <div id="shipOnce" ${multi ? '' : 'hidden'}>Multiple bought
-        <span class="seg seg-sm" id="lShipPer"><button data-v="order" class="${sh.shipPer !== 'item' ? 'on' : ''}">Once per order</button><button data-v="item" class="${sh.shipPer === 'item' ? 'on' : ''}">Per item</button></span>
+      <div id="shipOnce" class="ship-once" ${multi ? '' : 'hidden'}>Multiple bought
+        <span class="seg" id="lShipPer"><button data-v="order" class="${sh.shipPer !== 'item' ? 'on' : ''}">Once per order</button><button data-v="item" class="${sh.shipPer === 'item' ? 'on' : ''}">Per item</button></span>
       </div>
     </div>`;
     $$('#lShipPer button', box).forEach(
@@ -873,28 +953,20 @@ function renderShipCard() {
     );
     return;
   }
-  box.innerHTML = `
-    <div id="lShip">${sh.shipping
-      .map(
-        (s, i) => `<div class="ship-row"><input data-i="${i}" data-k="method" value="${esc(s.method)}" placeholder="Method e.g. Nationwide courier"/>
-        <input data-i="${i}" data-k="price" type="number" step="0.01" value="${esc(s.price)}" placeholder="$"/>
-        <button class="btn small danger" data-rm="${i}">×</button></div>`,
-      )
-      .join('')}</div>
-    <button class="btn small" id="lAddShip">＋ Add option</button>
-    <div class="row" style="margin-top:14px">
-      <label class="f">Pickup <select id="lPickup">${Object.entries({ 1: 'Allow pickup', 2: 'Must pick up', 3: 'No pickups' })
-        .map(([v, l]) => `<option value="${v}" ${+v === sh.pickup ? 'selected' : ''}>${l}</option>`)
-        .join('')}</select></label>
-    </div>
-    <div id="shipOnce" ${multi ? '' : 'hidden'} style="margin-top:12px">
-      <label class="f" style="margin-bottom:8px">When someone buys more than one</label>
+  box.innerHTML = `<div class="stack">
+    <div id="lShip" class="ship-list">${shipRows(sh.shipping)}</div>
+    <div><button class="btn small" id="lAddShip">${icon('plus')}Add option</button></div>
+    <label class="f">Pickup <select id="lPickup">${Object.entries({ 1: 'Allow pickup', 2: 'Must pick up', 3: 'No pickups' })
+      .map(([v, l]) => `<option value="${v}" ${+v === sh.pickup ? 'selected' : ''}>${l}</option>`)
+      .join('')}</select></label>
+    <div id="shipOnce" class="f" ${multi ? '' : 'hidden'}>
+      <span>When someone buys more than one</span>
       <div class="seg" id="lShipPer">
         <button data-v="order" class="${sh.shipPer !== 'item' ? 'on' : ''}">Once per order</button>
         <button data-v="item" class="${sh.shipPer === 'item' ? 'on' : ''}">Per item</button>
       </div>
     </div>
-    <p class="hint">Changes apply to this listing only. <a href="#" id="lShipReset">Reset to defaults</a> · <a href="#" data-goto="defaults" data-subtab="shipping">Edit defaults</a></p>`;
+    <p class="hint">Changes apply to this listing only. <a href="#" id="lShipReset">Reset to defaults</a> · <a href="#" data-goto="defaults" data-subtab="shipping">Edit defaults</a></p></div>`;
   $$('#lShip input', box).forEach((el) => (el.oninput = () => ((sh.shipping[el.dataset.i][el.dataset.k] = el.value), costsSoon())));
   $$('#lShip [data-rm]', box).forEach((b) => (b.onclick = () => (sh.shipping.splice(+b.dataset.rm, 1), renderShipCard(), costsSoon())));
   $('#lAddShip').onclick = () => (sh.shipping.push({ method: '', price: '' }), renderShipCard());
@@ -992,8 +1064,8 @@ function renderSuggest() {
   if (!box) return;
   const s = F.suggest;
   if (!s) return (box.innerHTML = '');
-  if (s.loading) return (box.innerHTML = '<p class="hint">Checking similar listings on Trade Me…</p>');
-  if (s.error) return (box.innerHTML = `<p class="hint" style="color:var(--red)">${esc(s.error)}</p>`);
+  if (s.loading) return (box.innerHTML = '<div class="suggest is-wait"><div class="spinner small"></div><span>Checking similar listings on Trade Me…</span></div>');
+  if (s.error) return (box.innerHTML = `<p class="hint err-text">${esc(s.error)}</p>`);
   if (!s.count) return (box.innerHTML = '<p class="hint">No similar brand-new listings on Trade Me to compare against.</p>');
   const suggested = s.suggested;
   const why =
@@ -1014,11 +1086,11 @@ function renderSuggest() {
     ${matchHtml(s)}
     ${soldHtml(s)}
     <details class="extras comps">
-      <summary>Compared listings</summary>
+      <summary>Compared listings <span>${s.comps.length}</span></summary>
       <div class="list">${s.comps
         .map(
           (c) => `<a href="#" class="comp" data-url="${esc(c.url)}">
-            ${c.picture ? `<img src="${esc(c.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
+            ${thumb(c.picture)}
             <span class="comp-title">${esc(c.title)}${c.exact ? '' : ' <i class="pay-tag">name match</i>'}</span>
             ${c.size ? `<i class="size-tag">${esc(c.size)}</i>` : ''}
             <b>${money(c.price)}</b>
@@ -1029,6 +1101,7 @@ function renderSuggest() {
   $$('[data-use]', box).forEach(
     (b) =>
       (b.onclick = () => {
+        setTimeout(renderSteps);
         const key = F.type === 'buynow' ? 'price' : 'buyNow';
         F[key] = b.dataset.use;
         const input = $(`#priceRow [data-k="${key}"]`);
@@ -1050,12 +1123,12 @@ function matchHtml(s) {
   const size = sizeText(F.size);
   const opts = `
     <div class="match-opts">
-      ${size ? `<label class="ai-auto" style="margin:0;padding:6px 10px"><input type="checkbox" id="mSize" ${MATCH.sameSize ? 'checked' : ''}/><span>Size ${esc(size)} only</span></label>` : ''}
+      ${size ? `<label class="chip ${MATCH.sameSize ? 'on' : ''}"><input type="checkbox" id="mSize" ${MATCH.sameSize ? 'checked' : ''}/><span>Size ${esc(size)} only</span></label>` : ''}
       ${F.payment.afterpay ? `<div class="seg" id="mAp">${[['any', 'Any listing'], ['only', 'With Afterpay'], ['none', 'Without Afterpay']].map(([v, l]) => `<button data-v="${v}" class="${MATCH.afterpay === v ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
-      <button class="btn small" id="mGo" ${m?.loading ? 'disabled' : ''}>${m?.loading ? 'Checking with AI…' : m?.results ? '↻ Check again' : '🔎 Find lowest exact match'}</button>
+      <button class="btn small" id="mGo" ${m?.loading ? 'disabled' : ''}>${m?.loading ? 'Checking with AI…' : m?.results ? `${icon('refresh')}Check again` : `${icon('scan')}Find lowest exact match`}</button>
     </div>`;
-  if (!m || m.loading) return `<div class="match">${opts}${m?.loading ? '<p class="hint">Comparing titles and photos of ' + m.count + ' listings…</p>' : '<p class="hint" style="margin:6px 0 0">Uses AI (your OpenAI key, about 4c a check) to keep only listings that are exactly this product, then shows the cheapest.</p>'}</div>`;
-  if (m.error) return `<div class="match">${opts}<p class="hint" style="color:var(--red)">${esc(m.error)}</p></div>`;
+  if (!m || m.loading) return `<div class="match">${opts}${m?.loading ? '<p class="hint">Comparing titles and photos of ' + m.count + ' listings…</p>' : '<p class="hint">Uses AI (your OpenAI key, about 4c a check) to keep only listings that are exactly this product, then shows the cheapest.</p>'}</div>`;
+  if (m.error) return `<div class="match">${opts}<p class="hint err-text">${esc(m.error)}</p></div>`;
   const list = matchList(s, m);
   const best = list[0];
   const under = best ? Math.max(1, Math.round(best.price - 10)) : null;
@@ -1067,7 +1140,7 @@ function matchHtml(s) {
             <div><span>Lowest exact match</span><b>${money(best.price)}</b><small>${esc(best.title)}${best.size ? ` · ${esc(best.size)}` : ''} · ${best.afterpay ? 'Afterpay' : 'no Afterpay'}</small></div>
             <div class="match-acts"><button class="btn small primary" data-use="${under}">Use $${under}</button><a href="#" data-url="${esc(best.url)}">Open</a></div>
           </div>
-          ${list.length > 1 ? `<details class="extras comps"><summary>${list.length} exact matches</summary><div class="list">${list.map((c) => `<a href="#" class="comp" data-url="${esc(c.url)}">${c.picture ? `<img src="${esc(c.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}<span class="comp-title">${esc(c.title)}${c.afterpay ? ' <i class="pay-tag p64">Afterpay</i>' : ''}</span>${c.size ? `<i class="size-tag">${esc(c.size)}</i>` : ''}<b>${money(c.price)}</b></a>`).join('')}</div></details>` : ''}`
+          ${list.length > 1 ? `<details class="extras comps"><summary>${list.length} exact matches</summary><div class="list">${list.map((c) => `<a href="#" class="comp" data-url="${esc(c.url)}">${thumb(c.picture)}<span class="comp-title">${esc(c.title)}${c.afterpay ? ' <i class="pay-tag tone-green">Afterpay</i>' : ''}</span>${c.size ? `<i class="size-tag">${esc(c.size)}</i>` : ''}<b>${money(c.price)}</b></a>`).join('')}</div></details>` : ''}`
         : `<p class="hint">No exact matches${MATCH.sameSize && size ? ` in size ${esc(size)}` : ''}${MATCH.afterpay === 'only' ? ' with Afterpay' : MATCH.afterpay === 'none' ? ' without Afterpay' : ''} among ${m.checked} similar listings.</p>`
     }
   </div>`;
@@ -1098,11 +1171,11 @@ const agoText = (ms) => {
 };
 function soldHtml(s) {
   const sd = F.sold?.key === s.key ? F.sold : null;
-  const button = `<button class="btn small" id="sGo" ${sd?.loading ? 'disabled' : ''}>${sd?.loading ? 'Checking Trade Me…' : sd?.sold ? '↻ Check latest sold again' : '🧾 Check latest sold'}</button>`;
+  const button = `<button class="btn small" id="sGo" ${sd?.loading ? 'disabled' : ''}>${sd?.loading ? 'Checking Trade Me…' : sd?.sold ? `${icon('refresh')}Check latest sold again` : `${icon('receipt')}Check latest sold`}</button>`;
   let body = '';
-  if (!sd) body = '<p class="hint" style="margin:6px 0 0">Free, checks recently closed listings on Trade Me.</p>';
+  if (!sd) body = '<p class="hint">Free, checks recently closed listings on Trade Me.</p>';
   else if (sd.loading) body = `<p class="hint">Looking through recently closed listings…</p>`;
-  else if (sd.error) body = `<p class="hint" style="color:var(--red)">${esc(sd.error)}</p>`;
+  else if (sd.error) body = `<p class="hint err-text">${esc(sd.error)}</p>`;
   else if (!sd.sold.length) body = `<p class="hint">No recent sales found among ${sd.checked} closed listings.</p>`;
   else {
     const [best, ...rest] = sd.sold;
@@ -1111,7 +1184,7 @@ function soldHtml(s) {
         <div><span>Last sold · ${agoText(best.soldAt)} · ${best.auction ? 'auction' : 'Buy Now'}</span><b>${dollars(best.price)}</b><small>${esc(best.title)}</small></div>
         <div class="match-acts"><button class="btn small primary" data-use="${best.price}">Use ${dollars(best.price)}</button><a href="#" data-url="${esc(best.url)}">Open</a></div>
       </div>
-      ${rest.length ? `<details class="extras comps"><summary>${rest.length} other recent sale${rest.length > 1 ? 's' : ''}</summary><div class="list">${rest.map((c) => `<a href="#" class="comp" data-url="${esc(c.url)}">${c.picture ? `<img src="${esc(c.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}<span class="comp-title">${esc(c.title)} <i class="pay-tag">${agoText(c.soldAt)}${c.auction ? ' · auction' : ''}</i></span><b>${dollars(c.price)}</b></a>`).join('')}</div></details>` : ''}`;
+      ${rest.length ? `<details class="extras comps"><summary>${rest.length} other recent sale${rest.length > 1 ? 's' : ''}</summary><div class="list">${rest.map((c) => `<a href="#" class="comp" data-url="${esc(c.url)}">${thumb(c.picture)}<span class="comp-title">${esc(c.title)} <i class="pay-tag">${agoText(c.soldAt)}${c.auction ? ' · auction' : ''}</i></span><b>${dollars(c.price)}</b></a>`).join('')}</div></details>` : ''}`;
   }
   return `<div class="match">
     <div class="match-opts">${button}</div>
@@ -1157,6 +1230,7 @@ function counts() {
   if (!tc) return;
   overCount(tc, $('#title'), F.title.length, 80);
   overCount($('#descCount'), $('#desc'), F.desc.length, 2048);
+  renderSteps();
 }
 
 // A different SKU/name in the box is a different product: drop what the last one filled in
@@ -1294,11 +1368,12 @@ function applyTrace(i) {
 function renderTrace() {
   const box = $('#traceBox');
   if (!box) return;
+  const count = `<span class="tr-count">${F.traceIdx >= 0 ? `${F.traceIdx + 1} of ` : ''}${F.trace.length}${icon('down', 14)}</span>`;
   const row = (p, i, cls = '') =>
-    `<div class="tr-row ${cls}" data-i="${i}">
+    `<button type="button" class="tr-row ${cls}" data-i="${i}">
       <img src="${esc(p.thumb)}" alt="" loading="lazy"/>
-      <span class="tr-title">${esc(p.title)}</span><span class="tr-sku">${esc(p.sku)}</span>
-    </div>`;
+      <span class="tr-title">${esc(p.title)}</span><span class="tr-sku">${esc(p.sku)}</span>${cls === 'tr-current' ? count : ''}
+    </button>`;
   // Not connected to Trace (or its login failed): glow the product box red and say how to fix it.
   const noTrace = !S.trace.hasToken;
   $('#sku')?.classList.toggle('trace-off', noTrace || (!!F.traceState && !['loading', 'none'].includes(F.traceState)));
@@ -1307,26 +1382,32 @@ function renderTrace() {
     $('#traceConnect').onclick = (e) => (e.preventDefault(), (SET_TAB = 'trademe'), go('settings'));
     return;
   }
-  if (F.traceState === 'loading') return (box.innerHTML = '<div class="tr-pick"><div class="tr-row"><div class="spinner" style="width:16px;height:16px"></div><span class="tr-title" style="color:var(--muted)">Looking up on Trace…</span></div></div>');
+  if (F.traceState === 'loading') return (box.innerHTML = '<div class="tr-pick"><div class="tr-row"><div class="spinner small"></div><span class="tr-title muted">Looking up on Trace…</span></div></div>');
   if (F.traceState === 'none') return (box.innerHTML = '<p class="hint">No Trace match — add the name and photos yourself.</p>');
-  if (F.traceState) return (box.innerHTML = `<p class="hint" style="color:var(--red)">${esc(F.traceState)}</p>`);
+  if (F.traceState) return (box.innerHTML = `<p class="hint err-text">${esc(F.traceState)}</p>`);
   if (!F.trace.length) return (box.innerHTML = '');
   // traceIdx -1: a SKU with no exact match. Show the closest products to pick from, nothing filled in yet.
   const current =
     F.traceIdx >= 0
       ? row(F.trace[F.traceIdx], F.traceIdx, 'tr-current')
-      : `<div class="tr-row tr-current"><span class="tr-title" style="color:var(--muted)">No exact match for ${esc(F.sku)} — pick a similar product</span></div>`;
+      : `<button type="button" class="tr-row tr-current"><span class="tr-title muted">No exact match for ${esc(F.sku)} — pick a similar product</span>${count}</button>`;
   box.innerHTML = `
     <div class="tr-pick" id="trPick">
       ${current}
-      <span class="tr-count">${F.traceIdx >= 0 ? `${F.traceIdx + 1}/` : ''}${F.trace.length} ▾</span>
       <div class="tr-list hidden">${F.trace.map((p, i) => row(p, i, i === F.traceIdx ? 'on' : '')).join('')}</div>
     </div>`;
   const list = $('.tr-list', box);
-  $('.tr-current', box).onclick = $('.tr-count', box).onclick = (e) => {
+  const cur = $('.tr-current', box);
+  cur.setAttribute('aria-expanded', 'false');
+  cur.onclick = (e) => {
     e.stopPropagation();
-    list.classList.toggle('hidden');
+    cur.setAttribute('aria-expanded', String(!list.classList.toggle('hidden')));
     list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  };
+  // Up and down move through the list; Esc closes it.
+  $('#trPick', box).onkeydown = (e) => {
+    if (e.key === 'Escape' && !list.classList.contains('hidden')) (list.classList.add('hidden'), cur.focus());
+    else if (!list.classList.contains('hidden')) UI.moveFocus(e, $$('.tr-row', list), 'v');
   };
   list.onclick = (e) => {
     const r = e.target.closest('[data-i]');
@@ -1382,12 +1463,13 @@ function renderImages() {
         i.status === 'loading'
           ? `<div class="img loading"><div class="spinner"></div></div>`
           : i.status === 'error'
-            ? `<div class="img error">${esc(i.error)}<button class="x" data-rm="${i.id}">×</button></div>`
-            : `<div class="img" draggable="true" data-id="${i.id}"><img src="${i.src}" /><span class="tag">${n === 0 ? 'Main' : esc(i.label)}</span><button class="x" data-rm="${i.id}">×</button></div>`,
+            ? `<div class="img error">${esc(i.error)}<button class="x" data-rm="${i.id}" title="Remove photo">${icon('x', 14, 2.5)}</button></div>`
+            : `<div class="img" draggable="true" data-id="${i.id}"><img src="${i.src}" alt=""/><span class="tag">${n === 0 ? 'Main' : esc(i.label)}</span><button class="x" data-rm="${i.id}" title="Remove photo">${icon('x', 14, 2.5)}</button></div>`,
       )
-      .join('') + `<div class="drop" id="drop">＋<br/>Add photos<br/><small>or drop here</small></div>`;
+      .join('') + `<button type="button" class="drop" id="drop">${icon('imagePlus', 22, 1.7)}<b>Add photos</b><small>or drop here</small></button>`;
   const ok = F.images.filter((i) => i.status === 'ok').length;
   $('#imgCount').textContent = ok ? `${ok} ready` : '';
+  renderSteps();
 
   $$('[data-rm]', box).forEach((b) =>
     b.addEventListener('click', () => {
@@ -1424,8 +1506,24 @@ function sortable(box, sel, onMove) {
     const r = t.getBoundingClientRect();
     return e.clientX > r.left + r.width / 2;
   };
-  $$(sel, box).forEach((t) => {
+  const tiles = $$(sel, box);
+  tiles.forEach((t, n) => {
     t.draggable = true;
+    // The same from the keyboard: arrow keys move the photo, Enter opens it, Delete removes it.
+    t.tabIndex = 0;
+    t.setAttribute('role', 'group');
+    t.setAttribute('aria-label', `Photo ${n + 1} of ${tiles.length}. Left and right arrows move it, Enter opens it, Delete removes it.`);
+    t.addEventListener('keydown', (e) => {
+      if (e.target !== t) return;
+      const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      const to = by && tiles[n + by];
+      if (e.key === 'Enter') return $('img', t)?.click();
+      if (e.key !== 'Delete' && e.key !== 'Backspace' && !to) return;
+      e.preventDefault();
+      to ? onMove(t, to, by > 0) : $('[data-rm]', t)?.click();
+      const next = $$(sel, document.getElementById(box.id) || box);
+      next[Math.min(to ? n + by : n, next.length - 1)]?.focus();
+    });
     $$('img', t).forEach((i) => (i.draggable = false));
     t.addEventListener('dragstart', (e) => {
       DRAG = { box, el: t };
@@ -1471,15 +1569,20 @@ function openViewer(srcs, start = 0) {
   let zoom = false;
   const v = document.createElement('div');
   v.className = 'viewer';
+  v.setAttribute('role', 'dialog');
+  v.setAttribute('aria-modal', 'true');
+  v.setAttribute('aria-label', 'Photo');
+  v.tabIndex = -1;
+  const from = document.activeElement;
   document.body.append(v);
   const draw = () => {
     v.classList.toggle('zoomed', zoom);
     v.innerHTML = `
       <div class="viewer-stage"><img src="${esc(srcs[i])}" alt="" draggable="false" /></div>
       <div class="viewer-bar">
-        ${srcs.length > 1 ? `<button data-v="prev">‹</button><span>${i + 1} / ${srcs.length}</span><button data-v="next">›</button>` : ''}
+        ${srcs.length > 1 ? `<button data-v="prev" aria-label="Previous photo">${icon('left', 20)}</button><span class="num">${i + 1} / ${srcs.length}</span><button data-v="next" aria-label="Next photo">${icon('right', 20)}</button>` : ''}
         <span class="viewer-hint">${zoom ? 'Drag or scroll to look around · click to fit' : 'Click the photo to zoom'}</span>
-        <button data-v="close">✕</button>
+        <button data-v="close" aria-label="Close">${icon('x', 18)}</button>
       </div>`;
     const stage = $('.viewer-stage', v);
     const img = $('img', v);
@@ -1526,15 +1629,18 @@ function openViewer(srcs, start = 0) {
     i = (i + (a === 'next' ? 1 : -1) + srcs.length) % srcs.length;
     zoom = false;
     draw();
+    $(`[data-v="${a}"]`, v).focus();
   };
   const key = (e) => {
     if (e.key === 'Escape') (e.stopPropagation(), close());
+    else if (e.key === 'Tab') UI.moveFocus({ key: e.shiftKey ? 'ArrowLeft' : 'ArrowRight', preventDefault: () => e.preventDefault() }, $$('button', v), 'h');
     else if (e.key === 'ArrowRight' && srcs.length > 1) act('next');
     else if (e.key === 'ArrowLeft' && srcs.length > 1) act('prev');
   };
-  const close = () => (v.remove(), removeEventListener('keydown', key, true));
+  const close = () => (v.remove(), removeEventListener('keydown', key, true), from?.isConnected && from.focus({ preventScroll: true }));
   addEventListener('keydown', key, true);
   draw();
+  v.focus();
 }
 // Any photo inside these areas opens the viewer with its siblings (uses data-full when there's a bigger version).
 document.addEventListener('click', (e) => {
@@ -1547,7 +1653,7 @@ document.addEventListener('click', (e) => {
 // Thumbnails in lists (Live, Sold, Relist, History, Questions, price comparisons…) open the viewer too,
 // at Trade Me's full size. Runs before the row's own click (open link / tick checkbox).
 const fullSize = (src) => String(src || '').replace(/\/photoserver\/(?:thumb|lv2|med|gv|tq|list|plus)\//, '/photoserver/full/');
-const THUMBS = '.sold-row > img, .an-srow > img, .rl-row > img, .comp img, .match-best img, .q-head img, .hero img, .dp-row img, .h-row > img';
+const THUMBS = '.trow > img, .comp img, .match-best img, .q-head img, .hero img, .dp-row img';
 document.addEventListener(
   'click',
   (e) => {
@@ -1555,7 +1661,7 @@ document.addEventListener(
     if (!img || !img.src) return;
     e.preventDefault();
     e.stopPropagation();
-    const box = img.closest('.rl-table, .list, .match, .dp-list, .modal-card, #view') || document;
+    const box = img.closest('.tbl, .list, .match, .dp-list, .modal-card, #view') || document;
     const group = [...box.querySelectorAll(THUMBS)].filter((x) => x.src);
     openViewer(group.map((x) => fullSize(x.dataset.full || x.src)), Math.max(0, group.indexOf(img)));
   },
@@ -1573,7 +1679,7 @@ async function makeAiPhoto() {
     : !sec.aiRef
       ? `The "${sec.name}" section has no reference photo yet. Add one under Defaults → ${sec.name} → AI photo.`
       : '';
-  if (problem) return toast(problem);
+  if (problem) return toastError(problem);
   const form = F;
   const choices = F.images.filter((i) => i.status === 'ok' && !i.ai);
   const p = await pickAiSource(choices.map((i) => i.src));
@@ -1604,16 +1710,16 @@ function pickAiSource(srcs, { title = 'Which photo should the AI use?', go = 'Ma
     const draw = () => {
       card.innerHTML = `
         <h3>${esc(title)}</h3>
-        <p class="hint" style="margin:-6px 0 14px">Pick the clearest product shot: the AI copies this item into your section's setup photo. Front-on, sharp and uncropped works best.</p>
+        <p class="hint">Pick the clearest product shot: the AI copies this item into your section's setup photo. Front-on, sharp and uncropped works best.</p>
         <div class="ai-pick" id="apGrid">
-          ${srcs.map((s, i) => `<button class="${key(pick) === `l${i}` ? 'on' : ''}" data-k="l${i}"><img src="${esc(s)}" alt=""/></button>`).join('')}
-          ${extra.map((s, i) => `<button class="${key(pick) === `x${i}` ? 'on' : ''}" data-k="x${i}"><img src="${esc(s)}" alt=""/><span class="ai-pick-tag">AI only</span></button>`).join('')}
-          <button class="ai-pick-add" id="apAdd">＋<br/>Use another photo<br/><small>file or drop here</small></button>
+          ${srcs.map((s, i) => `<button class="${key(pick) === `l${i}` ? 'on' : ''}" data-k="l${i}" aria-label="Photo ${i + 1}" aria-pressed="${key(pick) === `l${i}`}"><img src="${esc(s)}" alt=""/></button>`).join('')}
+          ${extra.map((s, i) => `<button class="${key(pick) === `x${i}` ? 'on' : ''}" data-k="x${i}" aria-pressed="${key(pick) === `x${i}`}"><img src="${esc(s)}" alt=""/><span class="ai-pick-tag">AI only</span></button>`).join('')}
+          <button class="drop" id="apAdd">${icon('imagePlus', 22, 1.7)}<b>Use another photo</b><small>file or drop here</small></button>
         </div>
         <input type="file" id="apFile" accept="image/*" hidden />
-        <div class="row" style="margin-top:10px"><input id="apUrl" placeholder="…or paste an image URL and press Enter" /></div>
+        <div class="input">${icon('link')}<input id="apUrl" aria-label="Image URL" placeholder="…or paste an image URL and press Enter" /></div>
         <p class="hint">Photos added here are only used to make the AI photo; they don't go on the listing.</p>
-        <p class="hint" id="apMsg" style="color:var(--red)"></p>
+        <p class="hint err-text" id="apMsg" role="alert"></p>
         <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go" ${pick ? '' : 'disabled'}>${esc(go)}</button></div>`;
       const choose = (k) => (k[0] === 'l' ? { index: +k.slice(1) } : { src: extra[+k.slice(1)] });
       $$('[data-k]', card).forEach((b) => {
@@ -1820,19 +1926,19 @@ function generateJob(job) {
           job.useError = err.message;
           job.bg = true;
           renderAiTray();
-          toast(`AI photo made, but couldn't use it: ${err.message}`);
+          toastError(`AI photo made, but couldn't use it: ${err.message}`);
         }
         return;
       }
       if (isWatching(job)) return reviewAiJob(job);
       job.bg = true;
       renderAiTray();
-      if (!opts.quiet) toast(job.status === 'done' ? `AI photo ready: ${job.label}` : `AI photo failed: ${job.label}`);
+      if (!opts.quiet) (job.status === 'done' ? toast : toastError)(job.status === 'done' ? `AI photo ready: ${job.label}` : `AI photo failed: ${job.label}`);
     });
 }
 const isWatching = (job) => !$('#modal').classList.contains('hidden') && $('#modalCard').dataset.job === String(job.id);
 function watchAiJob(job) {
-  const card = modal(`<h3>Making AI photo…</h3><p class="hint">${esc(job.label)} · using the "${esc(job.sec.name)}" reference photo. This takes about 45 seconds.</p><div class="empty"><div class="spinner" style="margin:auto"></div></div>
+  const card = modal(`<h3>Making AI photo…</h3><p class="hint">${esc(job.label)} · using the "${esc(job.sec.name)}" reference photo. This takes about 45 seconds.</p>${waiting()}
     <div class="actions"><button class="btn primary" id="bg">Run in background</button></div>`);
   card.classList.add('ai-wide');
   card.dataset.job = job.id;
@@ -1864,7 +1970,7 @@ function reviewAiJob(job) {
   // Reviewing from the tab: Discard just closes, rather than reopening the screen it came from.
   const back = () => (opts.onBack && !job.bg ? opts.onBack() : closeModal());
   if (job.status === 'error') {
-    modal(`<h3>Couldn't make the AI photo</h3><p class="hint">${esc(job.label)}</p><p style="color:var(--red)">${esc(job.error)}</p>
+    modal(`<h3>Couldn't make the AI photo</h3><p class="hint">${esc(job.label)}</p><p class="err-text">${esc(job.error)}</p>
       <div class="actions"><button class="btn ghost" id="cancel">Dismiss</button>${opts.onAlt ? `<button class="btn" id="alt">${esc(opts.altLabel)}</button>` : ''}${job.sec ? '<button class="btn primary" id="go">Try again</button>' : ''}</div>`);
     $('#cancel').onclick = () => (dropAiJob(job), back());
     $('#go')?.addEventListener('click', () => retryAiJob(job));
@@ -1875,15 +1981,15 @@ function reviewAiJob(job) {
   const res = job.res;
   const card = modal(`
     <h3>${job.kind === 'queue' ? 'Use this AI photo and list?' : 'Use this AI photo?'}</h3>
-    <p class="hint" style="margin-top:-6px">${esc(job.label)}</p>
+    <p class="hint">${esc(job.label)}</p>
     <div class="ai-compare">
       <figure><img src="${job.productSrc}" alt=""/><figcaption>Product photo</figcaption></figure>
       <figure><img src="${res.dataUrl}" alt=""/><figcaption>AI photo · ${esc(res.model)}${res.cost != null ? ` · cost about US$${res.cost.toFixed(3)}` : ''}</figcaption></figure>
     </div>
     <p class="hint">Check the details match the real item (logos, text, colours, which side things are printed on) before using it. Your product photo stays in the listing too.</p>
-    ${job.useError ? `<p class="hint" style="color:var(--red)">Last try: ${esc(job.useError)}</p>` : ''}
-    ${blocked ? `<p class="hint" style="color:var(--red)">${esc(blocked)}</p>` : ''}
-    <p class="hint" id="useMsg" style="color:var(--red)"></p>
+    ${job.useError ? `<p class="hint err-text">Last try: ${esc(job.useError)}</p>` : ''}
+    ${blocked ? `<p class="hint err-text">${esc(blocked)}</p>` : ''}
+    <p class="hint err-text" id="useMsg" role="alert"></p>
     <div class="actions"><button class="btn ghost" id="cancel">Discard</button><button class="btn ghost" id="later">Later</button><button class="btn" id="again">Try again</button>${opts.onAlt ? `<button class="btn" id="alt">${esc(opts.altLabel)}</button>` : ''}<button class="btn primary" id="go" ${blocked ? 'disabled' : ''}>${esc(opts.useLabel || 'Use as main photo')}</button></div>`);
   card.classList.add('ai-wide');
   $('#cancel').onclick = () => (dropAiJob(job), back());
@@ -1955,7 +2061,8 @@ function renderAiTray() {
   const failed = AI_JOBS.filter((j) => j.status === 'error').length;
   tab.hidden = !AI_JOBS.length;
   tab.classList.toggle('has-ready', !!ready);
-  tab.innerHTML = `${running ? '<div class="spinner small"></div>' : '<span>✨</span>'}<div><b>AI photos</b><small>${[running && `${running} making`, ready && `${ready} ready`, failed && `${failed} failed`].filter(Boolean).join(' · ')}</small></div>`;
+  tab.innerHTML = `${running ? '<div class="spinner small"></div>' : icon('sparkles', 18)}<div><b>AI photos</b><small>${[running && `${running} making`, ready && `${ready} ready`, failed && `${failed} failed`].filter(Boolean).join(' · ')}</small></div>`;
+  tab.setAttribute('aria-expanded', String(aiTrayOpen));
   tab.onclick = (e) => {
     e.stopPropagation();
     aiTrayOpen = !aiTrayOpen;
@@ -1965,7 +2072,10 @@ function renderAiTray() {
   if (!tray) {
     tray = document.createElement('div');
     tray.id = 'aiTray';
+    tray.setAttribute('role', 'dialog');
+    tray.setAttribute('aria-label', 'AI photos');
     tray.onclick = (e) => e.stopPropagation();
+    tray.onkeydown = (e) => e.key === 'Escape' && ((aiTrayOpen = false), renderAiTray(), $('#aiTab').focus());
     document.body.append(tray);
     document.addEventListener('click', () => aiTrayOpen && ((aiTrayOpen = false), renderAiTray()));
   }
@@ -1973,7 +2083,7 @@ function renderAiTray() {
   tray.hidden = !aiTrayOpen;
   tray.innerHTML = AI_JOBS.map(
     (j) => `<div class="ai-job ${j.status}">
-      ${j.status === 'running' ? '<div class="spinner small"></div>' : j.status === 'done' ? '<span class="ai-dot ok">✓</span>' : '<span class="ai-dot err">!</span>'}
+      ${j.status === 'running' ? '<div class="spinner small"></div>' : j.status === 'done' ? `<span class="ai-dot ok">${icon('check', 14, 2.6)}</span>` : `<span class="ai-dot err">${icon('alert', 14)}</span>`}
       <div class="ai-job-text"><b>${esc(j.label)}</b><small>${j.status === 'running' ? 'Making AI photo…' : j.status === 'done' ? (j.useError ? "Made, but couldn't be used" : j.kind === 'queue' ? 'Ready: review to list' : 'Ready to review') : 'Failed'}</small></div>
       <button class="btn small ${j.status === 'done' ? 'primary' : ''}" data-job="${j.id}">${j.status === 'running' ? 'View' : j.status === 'done' ? 'Review' : 'Details'}</button>
     </div>`,
@@ -2010,7 +2120,7 @@ function importListingDialog(ref = '') {
     <h3>Import a listing</h3>
     <p class="hint modal-sub">Paste the listing number or its Trade Me link. It's copied into the New listing form so you can check it and list it again through Tagline.</p>
     <label class="f">Listing # or link <input id="impRef" value="${esc(ref)}" placeholder="e.g. 6217932906 or https://www.trademe.co.nz/a/listing/6217932906" /></label>
-    <p class="hint" id="impMsg" style="color:var(--red)"></p>
+    <p class="hint err-text" id="impMsg" role="alert"></p>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Import</button></div>`);
   const go = async () => {
     const v = $('#impRef', card).value.trim();
@@ -2084,7 +2194,7 @@ async function loadAttrs() {
     for (const a of F.imported?.attributes || []) if (F.attrs.some((x) => x.name === a.name)) F.attrValues[a.name] = a.value;
   } catch (err) {
     F.attrs = [];
-    $('#attrs').innerHTML = `<p class="hint" style="color:var(--red)">${esc(err.message)}</p>`;
+    $('#attrs').innerHTML = `<p class="hint err-text">${esc(err.message)}</p>`;
     return;
   }
   renderAttrs();
@@ -2134,6 +2244,7 @@ function renderAttrs() {
       return `<label class="f">${lbl}<input data-attr="${esc(a.name)}" value="${esc(v)}" /></label>`;
     })
     .join('')}</div>`;
+  renderSteps();
   $$('[data-attr]', box).forEach((el) => el.addEventListener('input', (e) => (F.attrValues[el.dataset.attr] = e.target.value)));
 }
 
@@ -2235,13 +2346,13 @@ async function confirmList() {
   const fees = await api.fees({ accountId: F.accountId, listing, salePrice }).catch((err) => ({ error: err.message }));
   setMsg('');
   const feeRows = fees.error
-    ? `<div>Listing fees <b style="color:var(--red)">Couldn't check</b></div>`
+    ? `<div>Listing fees <b class="err-text">Couldn't check</b></div>`
     : `${fees.items.map((i) => `<div>${esc(i.label)} <b>${money(i.amount)}</b></div>`).join('')}
        <div class="cost-line">Charged now <b class="${fees.total ? 'paid' : 'free'}">${fees.total ? money(fees.total) : 'Free'}</b></div>
        ${fees.successFee != null && salePrice ? `<div>Success fee if it sells <b>${money(fees.successFee)}</b></div>` : ''}`;
   const card = modal(`
     <h3>List this on Trade Me?</h3>
-    <div class="hero">${photos[0] ? `<img src="${photos[0].src}" />` : ''}<div><b>${esc(listing.Title)}</b><br/><small style="color:var(--muted)">${esc(F.category.path)}</small></div></div>
+    <div class="hero">${photos[0] ? `<img src="${photos[0].src}" alt=""/>` : ''}<div><b>${esc(listing.Title)}</b><small>${esc(F.category.path)}</small></div></div>
     <div class="summary">
       <div>Account <b>${esc(acc?.nickname)}${S.env === 'sandbox' ? ' (sandbox)' : ''}</b></div>
       <div>Price <b>${price}${F.type === 'buynow' && +F.quantity > 1 ? ` × ${F.quantity}` : ''}</b></div>
@@ -2255,7 +2366,7 @@ async function confirmList() {
     <div class="summary cost-box">${feeRows}</div>
     <p class="hint" id="prog"></p>
     ${ai.sec ? `<p class="hint">Or queue it: an AI hero photo is made from your first photo (about 45s) and the listing goes live ${S.ai?.autoApprove ? 'as soon as it\'s ready (auto-approve is on)' : 'once you review and OK the photo in the AI photos tab'}. You can carry on with the next listing meanwhile.</p>` : ''}
-    <div class="actions"><button class="btn ghost" id="cancel">Cancel</button>${ai.sec ? `<button class="btn" id="queue">✨ List when AI photo is ready</button>` : ''}<button class="btn primary" id="go">${fees.total ? `List now · ${money(fees.total)}` : 'List now'}</button></div>`);
+    <div class="actions"><button class="btn ghost" id="cancel">Cancel</button>${ai.sec ? `<button class="btn" id="queue">${icon('sparkles')}List when AI photo is ready</button>` : ''}<button class="btn primary" id="go">${fees.total ? `List now · ${money(fees.total)}` : 'List now'}</button></div>`);
   $('#cancel', card).onclick = closeModal;
   // Queue: snapshot this listing, clear the form, and list it when the AI photo is used.
   $('#queue', card)?.addEventListener('click', async () => {
@@ -2291,15 +2402,15 @@ async function confirmList() {
       F = { ...freshForm(F.profileId, F.accountId), ...keep };
       if (current === 'new') renderNew();
       modal(`
-        <h3>Listed ✓</h3>
-        <p>Listing <b>#${r.listingId}</b> is live.</p>
+        <h3>Listed</h3>
+        <div class="done"><span>${icon('check', 22, 2.5)}</span><p>Listing <b>#${r.listingId}</b> is live.</p></div>
         <div class="actions"><button class="btn ghost" id="close">Close</button><button class="btn" id="open">Open on Trade Me</button><button class="btn primary" id="next">List another</button></div>`);
       $('#close').onclick = closeModal;
       $('#open').onclick = () => api.openExternal(r.url);
       $('#next').onclick = () => (closeModal(), $('#sku')?.focus());
     } catch (err) {
       $('#prog', card).textContent = err.message;
-      $('#prog', card).style.color = 'var(--red)';
+      $('#prog', card).classList.add('err-text');
       $('#go', card).disabled = $('#cancel', card).disabled = false;
     }
   };
@@ -2318,7 +2429,7 @@ const searchHit = (q, ...fields) => {
   return words.every((w) => hay.includes(w));
 };
 const searchBox = (id, value, placeholder) =>
-  `<label class="search-box"><span>⌕</span><input id="${id}" type="search" placeholder="${esc(placeholder)}" value="${esc(value)}" spellcheck="false" /></label>`;
+  `<label class="search-box input">${icon('search')}<input id="${id}" type="search" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" value="${esc(value)}" spellcheck="false" /></label>`;
 // Filters as you type; the page re-renders, so focus and caret go back into the box.
 function bindSearch(id, set, render) {
   const box = $('#' + id);
@@ -2369,28 +2480,33 @@ function renderRelist() {
   );
   const pending = arch ? items : items.filter((i) => !R.results[i.listingId]?.ok);
   const sel = pending.filter((i) => R.selected.has(i.listingId));
+  const count = arch || R.items ? `${items.length} ${arch ? 'archived' : wd ? 'withdrawn' : 'unsold'} · ${sel.length} selected` : '';
   view.innerHTML = `
-    <h1>Relist</h1>
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-      <select id="rlAcc" style="width:auto;min-width:200px">${accs.map((a) => `<option value="${a.id}" ${a.id === R.accountId ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('') || '<option>No accounts</option>'}</select>
+    ${pageHead('Relist', refreshBtn('rlRefresh', R.loading, R.loading || !R.accountId || arch))}
+    <div class="toolbar">
+      <select id="rlAcc" aria-label="Account">${accountOptions(accs, R.accountId) || '<option>No accounts</option>'}</select>
       ${catHtml}
-      <div class="seg" id="rlView">${[['unsold', 'Unsold'], ['withdrawn', `Withdrawn${R.items ? ` (${wdCount})` : ''}`], ['archived', `Archived (${archived.length})`]].map(([v, l]) => `<button data-v="${v}" class="${(R.tab || 'unsold') === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <button class="btn" id="rlRefresh" ${R.loading || !R.accountId || arch ? 'disabled' : ''}>${R.loading ? 'Loading…' : 'Refresh'}</button>
-      <span class="hint" style="margin:0">${arch || R.items ? `${items.length} ${arch ? 'archived' : wd ? 'withdrawn' : 'unsold'} · ${sel.length} selected` : ''}</span>
-      <select id="rlDays" style="width:auto;margin-left:auto" title="Trade Me only keeps unsold listings for 45 days" ${arch ? 'hidden' : ''}>
+      <span class="toolbar__pick" ${arch ? 'hidden' : ''}><select id="rlDays" aria-label="Ended in" title="Trade Me only keeps unsold listings for 45 days">
         ${[7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${R.days === d ? 'selected' : ''}>Ended in last ${d} days</option>`).join('')}
-      </select>
+      </select></span>
+      <div class="seg push" id="rlView" aria-label="Show">${[['unsold', 'Unsold'], ['withdrawn', `Withdrawn${R.items ? ` (${wdCount})` : ''}`], ['archived', `Archived (${archived.length})`]].map(([v, l]) => `<button data-v="${v}" class="${(R.tab || 'unsold') === v ? 'on' : ''}">${l}</button>`).join('')}</div>
     </div>
-    ${(R.items || arch) && !(R.error && !arch) ? searchBox('rlQ', R.q || '', 'Search title, SKU or #') : ''}
+    ${(R.items || arch) && !(R.error && !arch) ? `<div class="toolbar">${searchBox('rlQ', R.q || '', 'Search title, SKU or #')}<span class="toolbar__count">${count}</span></div>` : ''}
     ${
       R.error && !arch
-        ? `<div class="empty" style="color:var(--red)">${esc(R.error)}</div>`
+        ? loadFailed(R.error)
         : !R.items && !arch
-          ? `<div class="empty">${R.loading ? '<div class="spinner" style="margin:auto"></div>' : 'Pick an account and hit Refresh.'}</div>`
+          ? R.loading || R.accountId
+            ? UI.skeleton(8)
+            : noAccounts()
           : !items.length
-            ? `<div class="empty">${arch ? 'Nothing archived. Archive listings you never want relisted.' : wd ? 'No withdrawn listings to relist. Ones you withdraw from Live show up here.' : 'Nothing to relist. Everything has sold or been relisted.'}</div>`
-            : `<div class="rl-table">
-                <label class="rl-row rl-head"><input type="checkbox" id="rlAll" ${pending.length && sel.length === pending.length ? 'checked' : ''}/><span></span><span>Listing</span><span>Price</span><span>Ended</span><span>Status</span></label>
+            ? arch
+              ? UI.empty('Nothing archived', 'Archive listings you never want relisted.', { icon: 'archive' })
+              : wd
+                ? UI.empty('No withdrawn listings to relist', 'Ones you withdraw from Live show up here.', { icon: 'ban' })
+                : UI.empty('Nothing to relist', 'Everything has sold or been relisted.', { icon: 'check' })
+            : `<div class="tbl tbl--relist">
+                <label class="trow trow--head"><input type="checkbox" id="rlAll" aria-label="Select all"/><span></span><span>Listing</span><span class="r">Price</span><span>Ended</span><span>Status</span></label>
                 ${items
                   .map((i) => {
                     const res = R.results[i.listingId];
@@ -2401,29 +2517,30 @@ function renderRelist() {
                       : R.running && R.selected.has(i.listingId)
                         ? '<span class="rl-wait">Queued</span>'
                         : i.withdrawnAt
-                          ? `<span class="rl-muted" title="${esc(i.withdrawnReason)}">Withdrawn${i.withdrawnReason ? `: ${esc(i.withdrawnReason)}` : ''}</span>`
+                          ? `<span class="muted" title="${esc(i.withdrawnReason)}">Withdrawn${i.withdrawnReason ? `: ${esc(i.withdrawnReason)}` : ''}</span>`
                           : '';
-                    return `<label class="rl-row ${res?.ok ? 'done' : ''}">
-                      <input type="checkbox" data-id="${i.listingId}" ${res?.ok ? 'disabled' : R.selected.has(i.listingId) ? 'checked' : ''}/>
-                      ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                      <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}</a></span>
-                      <span class="rl-num">$${Number(i.price || 0).toFixed(2)}</span>
-                      <span class="rl-muted">${i.endDate ? ago(i.endDate) : ''}</span>
-                      <span class="rl-status" id="st-${i.listingId}">${arch ? `<span class="rl-muted">Archived ${ago(i.archivedAt)}</span>` : status}</span>
+                    return `<label class="trow ${res?.ok ? 'done' : ''}">
+                      <input type="checkbox" data-id="${i.listingId}" aria-label="${esc(i.title)}" ${res?.ok ? 'disabled' : R.selected.has(i.listingId) ? 'checked' : ''}/>
+                      ${thumb(i.picture)}
+                      <span class="t-title"><b>${esc(i.title)}</b><span class="t-meta"><a href="#" data-url="${esc(i.url)}">#${i.listingId}</a></span></span>
+                      <span class="num r">$${Number(i.price || 0).toFixed(2)}</span>
+                      <span class="muted">${i.endDate ? ago(i.endDate) : ''}</span>
+                      <span class="rl-status" id="st-${i.listingId}">${arch ? `<span class="muted">Archived ${ago(i.archivedAt)}</span>` : status}</span>
                     </label>`;
                   })
                   .join('')}
               </div>`
     }
     <div class="bar">
-      <div class="msg" id="rlMsg"></div>
+      <div class="msg" id="rlMsg" role="status"></div>
       ${
         arch
-          ? `<button class="btn" id="rlUnarch" ${sel.length ? '' : 'disabled'}>Unarchive selected (${sel.length})</button>`
-          : `<button class="btn ghost" id="rlArch" ${sel.length && !R.running ? '' : 'disabled'}>Archive selected (${sel.length})</button>
-      <button class="btn primary" id="rlSel" ${sel.length && !R.running ? '' : 'disabled'}>Relist selected (${sel.length})</button>`
+          ? `<button class="btn" id="rlUnarch" ${sel.length ? '' : 'disabled'}>${icon('archiveRestore')}Unarchive selected (${sel.length})</button>`
+          : `<button class="btn" id="rlArch" ${sel.length && !R.running ? '' : 'disabled'}>${icon('archive')}Archive selected (${sel.length})</button>
+      <button class="btn primary" id="rlSel" ${sel.length && !R.running ? '' : 'disabled'}>${icon('repeat')}Relist selected (${sel.length})</button>`
       }
     </div>`;
+  tickAll($('#rlAll'), sel.length, pending.length);
 
   $$('#rlView button').forEach(
     (b) =>
@@ -2440,7 +2557,7 @@ function renderRelist() {
       rows.forEach((i) => R.selected.delete(i.listingId));
       toast(`${rows.length} ${on ? 'archived' : 'unarchived'}`);
     } catch (err) {
-      toast(err.message);
+      toastError(err.message);
     }
     renderRelist();
   };
@@ -2468,7 +2585,7 @@ function renderRelist() {
     pending.forEach((i) => (e.target.checked ? R.selected.add(i.listingId) : R.selected.delete(i.listingId)));
     renderRelist();
   });
-  $$('.rl-row input[data-id]').forEach(
+  $$('.trow input[data-id]').forEach(
     (c) =>
       (c.onchange = () => {
         c.checked ? R.selected.add(+c.dataset.id) : R.selected.delete(+c.dataset.id);
@@ -2500,7 +2617,7 @@ function confirmRelist(list) {
   const acc = S.accounts.find((a) => a.id === R.accountId);
   const card = modal(`
     <h3>Relist ${list.length} listing${list.length > 1 ? 's' : ''}?</h3>
-    <div class="summary">
+    <div class="summary boxed">
       <div>Account <b>${esc(acc?.nickname)}</b></div>
       <div>Listings <b>${list.length}</b></div>
     </div>
@@ -2516,9 +2633,9 @@ function confirmRelist(list) {
       const results = await api.relistRun({ accountId: R.accountId, ids: list.map((i) => i.listingId), meta: Object.fromEntries(list.map((i) => [i.listingId, { title: i.title, price: i.price, picture: i.picture }])) });
       results.forEach((r) => (R.results[r.id] = r));
       const ok = results.filter((r) => r.ok).length;
-      toast(`${ok} relisted${results.length - ok ? `, ${results.length - ok} failed` : ''}`);
+      (ok < results.length ? toastError : toast)(`${ok} relisted${results.length - ok ? `, ${results.length - ok} failed` : ''}`);
     } catch (err) {
-      toast(err.message);
+      toastError(err.message);
     }
     R.running = false;
     R.selected = new Set([...R.selected].filter((id) => !R.results[id]?.ok));
@@ -2561,7 +2678,7 @@ function catSelect(accountIds) {
   const cats = sectionCats(accountIds);
   if (cats.length < 2) return (CAT.value = '', '');
   if (CAT.value && !cats.some((c) => c.number === CAT.value)) CAT.value = '';
-  return `<select id="catSel" style="width:auto;min-width:200px" title="Only show items in this section's category">
+  return `<select id="catSel" aria-label="Category" title="Only show items in this section's category">
     <option value="">All categories</option>
     ${cats.map((c) => `<option value="${c.number}" ${c.number === CAT.value ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
   </select>`;
@@ -2623,69 +2740,67 @@ function renderLive() {
     return x ? `<span class="${x.ok ? 'rl-ok' : x.err ? 'rl-err' : 'rl-wait'}" title="${esc(x.text)}">${esc(x.text)}</span>` : '';
   };
 
+  const row = (i) => {
+    const left = i.remaining != null && i.quantity && i.remaining !== i.quantity;
+    return `<div class="trow">
+      <input type="checkbox" data-sel="${i.listingId}" aria-label="Select ${esc(i.title)}" ${LIVE.selected.has(i.listingId) ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/>
+      ${thumb(i.picture)}
+      <span class="t-title"><b title="${esc(i.title)}">${esc(i.title)}</b><span class="t-meta"><a href="#" data-url="${esc(i.url)}" title="Open on Trade Me">#${i.listingId}${i.sku ? ' · ' + esc(i.sku) : ''}</a>${showAcc ? `<span>${esc(i.nickname)}</span>` : ''}${fromApp.has(+i.listingId) ? '<i class="pay-tag" title="Listed from Tagline">App</i>' : '<i class="pay-tag dim" title="Listed on Trade Me">Trade Me</i>'}${mpTag(i.listingId)}${st(i.listingId)}</span></span>
+      <span class="r t-two"><b>${i.buyNow ? dollars(i.buyNow) : '—'}</b><small ${left ? `title="${i.remaining} left of ${i.quantity} listed"` : 'title="Quantity listed"'}>${left ? `${i.remaining} of ${i.quantity} left` : `Qty ${i.quantity ?? 1}`}</small></span>
+      <span class="r">${liveMatchCell(i)}</span>
+      ${
+        i.offer
+          ? `<span class="r"><span class="offer-num" title="${i.offers > 1 ? `${i.offers} offers waiting, highest shown` : 'Offer waiting for your answer'}${i.offerExpires ? `. Expires in ${endsIn(i.offerExpires)}` : ''}">${dollars(i.offer)}${i.offers > 1 ? `<small> ·${i.offers}</small>` : ''}</span></span>`
+          : `<span class="r muted num" ${i.bids ? 'title="Highest bid"' : ''}>${i.bids ? dollars(i.maxBid) : ''}</span>`
+      }
+      <span class="t-pair num"><span class="${i.views ? '' : 'muted'}" title="Views">${icon('eye', 15)}${(i.views ?? 0).toLocaleString('en-NZ')}</span><span class="${i.watchers ? 'watch-num' : 'muted'}" title="Watchlists (bidders + watchers)">${icon('heart', 15)}${i.watchers ?? 0}</span></span>
+      <span class="r muted num">${i.endDate ? endsIn(i.endDate) : ''}</span>
+      <button class="btn ghost icon-btn small" data-menu="${i.listingId}" title="More" aria-haspopup="menu" aria-label="More for ${esc(i.title)}">${icon('more', 18)}</button>
+    </div>`;
+  };
+
   view.innerHTML = `
-    <h1>Live</h1>
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
-      <select id="liveAcc" style="width:auto;min-width:200px">
-        <option value="all" ${LIVE.scope === 'all' ? 'selected' : ''}>All accounts</option>
-        ${accs.map((a) => `<option value="${a.id}" ${a.id === LIVE.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
-      </select>
+    ${pageHead('Live', refreshBtn('liveRefresh', LIVE.loading))}
+    <div class="toolbar">
+      ${LIVE.items && !LIVE.error ? searchBox('liveQ', LIVE.q, 'Search title, SKU, # or account') : ''}
+      ${accs.length ? `<select id="liveAcc" aria-label="Account">${accountOptions(accs, LIVE.scope, true)}</select>` : ''}
       ${catHtml}
-      <button class="btn" id="liveRefresh" ${LIVE.loading ? 'disabled' : ''}>${LIVE.loading ? 'Loading…' : 'Refresh'}</button>
     </div>
     ${
       LIVE.error
-        ? `<div class="empty" style="color:var(--red)">${esc(LIVE.error)}</div>`
+        ? loadFailed(LIVE.error)
         : !LIVE.items
-          ? `<div class="empty">${accs.length ? '<div class="spinner" style="margin:auto"></div>' : 'Connect an account in Settings.'}</div>`
-          : `<div class="sold-stats five">
-              <div><span>Live listings</span><b>${items.length}</b></div>
-              <div><span>From this app</span><b>${items.filter((i) => fromApp.has(+i.listingId)).length}</b></div>
-              <div><span>Views</span><b>${items.reduce((s, i) => s + (i.views || 0), 0)}</b></div>
-              <div><span>Watching</span><b>${items.reduce((s, i) => s + (i.watchers || 0), 0)}</b></div>
-              <div><span>Total asking</span><b>${dollars(total)}</b></div>
+          ? accs.length
+            ? UI.skelStats(5) + UI.skeleton(8)
+            : noAccounts()
+          : `<div class="stats">
+              ${stat('Live listings', items.length)}
+              ${stat('From this app', items.filter((i) => fromApp.has(+i.listingId)).length)}
+              ${stat('Views', items.reduce((s, i) => s + (i.views || 0), 0).toLocaleString('en-NZ'))}
+              ${stat('Watching', items.reduce((s, i) => s + (i.watchers || 0), 0).toLocaleString('en-NZ'))}
+              ${stat('Total asking', bigMoney(total))}
             </div>
-            ${searchBox('liveQ', LIVE.q, 'Search title, SKU, # or account')}
             ${
               !items.length
-                ? `<div class="empty">${q ? 'Nothing matches that filter.' : 'Nothing for sale right now.'}</div>`
-                : `<div class="rl-table sold-table live-table ${showAcc ? 'with-acc' : ''}">
-                    <div class="sold-row rl-head"><input type="checkbox" id="liveAll" ${sel.length && sel.length === items.length ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Source</span><span>Buy Now</span><span title="Quantity listed">Qty</span><span title="Cheapest exact match on Trade Me (🔎 Lowest match)">Lowest</span><span title="Highest offer waiting for your answer, or the highest bid">Offers</span><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span><span>Ends in</span><span></span></div>
-                    ${items
-                      .map(
-                        (i) => `<div class="sold-row">
-                          <input type="checkbox" data-sel="${i.listingId}" ${LIVE.selected.has(i.listingId) ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/>
-                          ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}${i.sku ? ' · ' + esc(i.sku) : ''}</a>${st(i.listingId)}${mpTag(i.listingId)}</span>
-                          ${showAcc ? `<span class="rl-muted">${esc(i.nickname)}</span>` : ''}
-                          <span>${fromApp.has(+i.listingId) ? '<i class="pay-tag">App</i>' : '<i class="pay-tag" style="opacity:.6">Trade Me</i>'}</span>
-                          <span class="rl-num">${i.buyNow ? dollars(i.buyNow) : '—'}</span>
-                          <span class="rl-num ${i.quantity > 1 ? '' : 'rl-muted'}" ${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `title="${i.remaining} left of ${i.quantity} listed"` : ''}>${i.remaining != null && i.quantity && i.remaining !== i.quantity ? `${i.remaining}<small class="rl-muted">/${i.quantity}</small>` : i.quantity ?? 1}</span>
-                          <span class="rl-num">${liveMatchCell(i)}</span>
-                          ${
-                            i.offer
-                              ? `<span class="rl-num offer-num" title="${i.offers > 1 ? `${i.offers} offers waiting, highest shown` : 'Offer waiting for your answer'}${i.offerExpires ? `. Expires in ${endsIn(i.offerExpires)}` : ''}">${dollars(i.offer)}${i.offers > 1 ? `<small class="rl-muted"> ·${i.offers}</small>` : ''}</span>`
-                              : `<span class="rl-muted" ${i.bids ? 'title="Highest bid"' : ''}>${i.bids ? dollars(i.maxBid) : ''}</span>`
-                          }
-                          <span class="rl-num ${i.views ? '' : 'rl-muted'}">${i.views ?? 0}</span>
-                          <span class="rl-num ${i.watchers ? 'watch-num' : 'rl-muted'}">${i.watchers ?? 0}</span>
-                          <span class="rl-muted">${i.endDate ? endsIn(i.endDate) : ''}</span>
-                          <button class="dots-btn" data-menu="${i.listingId}" title="More">⋯</button>
-                        </div>`,
-                      )
-                      .join('')}
+                ? q
+                  ? UI.empty('Nothing matches that filter', '', { icon: 'search' })
+                  : UI.empty('Nothing for sale right now', '', { icon: 'tag', action: '<button class="btn primary" data-goto="new">New listing</button>' })
+                : `<div class="tbl tbl--live">
+                    <div class="trow trow--head"><input type="checkbox" id="liveAll" aria-label="Select all" ${LIVE.running ? 'disabled' : ''}/><span></span><span>Listing</span><span class="r">Buy Now</span><span class="r" title="Cheapest exact match on Trade Me (Lowest match)">Lowest</span><span class="r" title="Highest offer waiting for your answer, or the highest bid">Offers</span><span class="t-pair"><span title="Views">Views</span><span title="Watchlists (bidders + watchers)">Watching</span></span><span class="r">Ends in</span><span></span></div>
+                    ${items.map(row).join('')}
                   </div>
-                  <p class="hint">Listings on Trade Me's newer platform may not come through the API, same as Sold.</p>
+                  <p class="hint after">Listings on Trade Me's newer platform may not come through the API, same as Sold.</p>
                   <div class="bar">
-                    <div class="msg" id="liveMsg">${sel.length ? `${sel.length} selected` : 'Tick listings to change them together.'}</div>
-                    <button class="btn" id="matchBtn" ${sel.length && !LIVE.running ? '' : 'disabled'}>🔎 Lowest match (${sel.length})</button>
-                    <button class="btn" id="bulkAiBtn" ${sel.length && !LIVE.running ? '' : 'disabled'}>✨ AI hero photos (${sel.length})</button>
+                    <div class="msg" id="liveMsg" role="status">${sel.length ? `${sel.length} selected` : 'Tick listings to change them together.'}</div>
+                    <button class="btn" id="matchBtn" ${sel.length && !LIVE.running ? '' : 'disabled'}>${icon('scan')}Lowest match (${sel.length})</button>
+                    <button class="btn" id="bulkAiBtn" ${sel.length && !LIVE.running ? '' : 'disabled'}>${icon('sparkles')}AI hero photos (${sel.length})</button>
                     <button class="btn primary" id="dropBtn" ${sel.length && !LIVE.running ? '' : 'disabled'}>${LIVE.running ? 'Updating…' : `Edit price (${sel.length})`}</button>
                   </div>`
             }`
     }`;
+  tickAll($('#liveAll'), sel.length, items.length);
 
-  $('#liveAcc').onchange = (e) => ((LIVE.scope = e.target.value), loadLive());
+  if ($('#liveAcc')) $('#liveAcc').onchange = (e) => ((LIVE.scope = e.target.value), loadLive());
   bindCat(renderLive);
   $('#liveRefresh').onclick = () => loadLive();
   bindSearch('liveQ', (v) => (LIVE.q = v), renderLive);
@@ -2728,7 +2843,7 @@ function dropPrices(list) {
   let mode = DP.mode;
   const amt = () => (mode === 'usd' ? DP.usd : DP.pct);
   let round = 'none';
-  // Listings with a lowest exact match (Live → 🔎 Lowest match) can be priced against it in one click.
+  // Listings with a lowest exact match (Live → Lowest match) can be priced against it in one click.
   const lowest = (i) => LIVE.match?.[i.listingId]?.best?.price;
   const matched = list.filter((i) => lowest(i) > 0);
   const card = modal(`
@@ -2754,7 +2869,7 @@ function dropPrices(list) {
     ${
       matched.length
         ? `<div class="dp-field">
-            <span class="dp-label">Match lowest exact match <span style="font-weight:400">(${matched.length} of ${list.length} have one, from 🔎 Lowest match)</span></span>
+            <span class="dp-label">Match lowest exact match <span class="f__note">(${matched.length} of ${list.length} have one, from Lowest match)</span></span>
             <div class="seg" id="dpMatch">${[[0, 'Match it'], [1, '$1 under'], [5, '$5 under'], [10, '$10 under']].map(([u, l]) => `<button data-u="${u}">${l}</button>`).join('')}</div>
           </div>`
         : ''
@@ -2797,11 +2912,11 @@ function dropPrices(list) {
     $('#dpPreview', card).innerHTML = plan()
       .map(
         (r) => `<div class="dp-row" data-id="${r.i.listingId}">
-          ${r.i.picture ? `<img src="${esc(r.i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
+          ${thumb(r.i.picture)}
           <span class="dp-title">${esc(r.i.title)}</span>
           <span class="dp-from">${dollars(r.from)}</span>
           ${lowest(r.i) ? `<a href="#" class="dp-lowest ${lowest(r.i) < r.from ? 'under' : ''} ${lmOld(LIVE.match[r.i.listingId]) ? 'lm-old' : ''}" data-lm="${esc(LIVE.match[r.i.listingId].best.url)}" title="Cheapest exact match on Trade Me, checked ${agoShort(LIVE.match[r.i.listingId].at)} ago (click to open)">lowest ${dollars(lowest(r.i))} <small>${agoShort(LIVE.match[r.i.listingId].at)}</small></a>` : '<span class="dp-lowest none">—</span>'}
-          <label class="dp-to"><span>$</span><input type="number" min="0.5" step="0.01" data-to="${r.i.listingId}" value="${r.to >= 0.5 ? (Number.isInteger(r.to) ? r.to : r.to.toFixed(2)) : ''}" title="Type your own price for this listing" /></label>
+          <span class="dp-to">${UI.field(`type="number" min="0.5" step="0.01" data-to="${r.i.listingId}" value="${r.to >= 0.5 ? (Number.isInteger(r.to) ? r.to : r.to.toFixed(2)) : ''}" title="Type your own price for this listing" aria-label="New price for ${esc(r.i.title)}"`, { pre: '$' })}</span>
           <span class="dp-pctchg"></span>
         </div>`,
       )
@@ -2830,7 +2945,7 @@ function dropPrices(list) {
     const v = amt();
     const usd = mode === 'usd';
     $('#dpAmt', card).innerHTML = `<div class="seg" id="dpQuick">${DP_OPTS[mode].map((n) => `<button data-p="${n}" class="${n === v ? 'on' : ''}">${usd ? `$${n}` : `${n}%`}</button>`).join('')}</div>
-      <div class="dp-custom">${usd ? '<span>$</span>' : ''}<input id="dpPct" type="number" min="${usd ? 0.5 : 1}" max="${usd ? 9999 : 90}" step="${usd ? 0.5 : 1}" value="${v}" />${usd ? '' : '<span>%</span>'}</div>`;
+      <div class="dp-custom">${UI.field(`id="dpPct" type="number" min="${usd ? 0.5 : 1}" max="${usd ? 9999 : 90}" step="${usd ? 0.5 : 1}" value="${v}" aria-label="Drop by"`, usd ? { pre: '$' } : { suf: '%' })}</div>`;
     $$('#dpQuick button', card).forEach((b) => (b.onclick = () => setAmt(+b.dataset.p)));
     $('#dpPct', card).oninput = (e) => setAmt(+e.target.value || 0, true);
   };
@@ -2903,31 +3018,23 @@ async function runPriceDrops(rows) {
     }
   }
   LIVE.running = false;
-  toast(`${ok} price${ok === 1 ? '' : 's'} dropped${rows.length - ok ? `, ${rows.length - ok} failed` : ''}`);
+  (ok < rows.length ? toastError : toast)(`${ok} price${ok === 1 ? '' : 's'} dropped${rows.length - ok ? `, ${rows.length - ok} failed` : ''}`);
   if (current === 'live') renderLive();
   if (ok) dataChanged('live');
 }
 
 // Small popover under a row's ⋯ button.
 function liveMenu(btn, item) {
-  $('#rowMenu')?.remove();
-  const r = btn.getBoundingClientRect();
-  const m = document.createElement('div');
-  m.id = 'rowMenu';
-  m.className = 'row-menu';
-  m.style.top = `${r.bottom + 4}px`;
-  m.style.right = `${window.innerWidth - r.right}px`;
-  m.innerHTML = '<button data-a="edit">Edit listing</button><button data-a="copy">Sell similar</button><button data-a="photos">Edit photos</button><button data-a="ai">✨ AI hero photo</button><button data-a="open">Open on Trade Me</button><button data-a="mp">Post to Marketplace</button><button data-a="withdraw" class="danger">Withdraw…</button>';
-  document.body.append(m);
-  const close = () => (m.remove(), document.removeEventListener('click', close));
-  setTimeout(() => document.addEventListener('click', close));
-  m.querySelector('[data-a=edit]').onclick = () => (close(), editListing(item));
-  m.querySelector('[data-a=photos]').onclick = () => (close(), editLivePhotos(item));
-  m.querySelector('[data-a=copy]').onclick = () => (close(), importListing(String(item.listingId), item.accountId).catch((e) => toast(e.message)));
-  m.querySelector('[data-a=ai]').onclick = () => (close(), editLivePhotos(item, { ai: true }));
-  m.querySelector('[data-a=open]').onclick = () => (close(), api.openExternal(item.url));
-  m.querySelector('[data-a=mp]').onclick = () => (close(), postToMarketplace(item));
-  m.querySelector('[data-a=withdraw]').onclick = () => (close(), withdrawListing(item));
+  UI.menu(btn, [
+    { id: 'edit', label: 'Edit listing', icon: 'pencil', run: () => editListing(item) },
+    { id: 'copy', label: 'Sell similar', icon: 'copy', run: () => importListing(String(item.listingId), item.accountId).catch((e) => toastError(e.message)) },
+    { id: 'photos', label: 'Edit photos', icon: 'image', run: () => editLivePhotos(item) },
+    { id: 'ai', label: 'AI hero photo', icon: 'sparkles', run: () => editLivePhotos(item, { ai: true }) },
+    { id: 'open', label: 'Open on Trade Me', icon: 'external', run: () => api.openExternal(item.url) },
+    { id: 'mp', label: 'Post to Marketplace', icon: 'store', run: () => postToMarketplace(item) },
+    '-',
+    { id: 'withdraw', label: 'Withdraw…', icon: 'ban', danger: true, run: () => withdrawListing(item) },
+  ], { align: 'end' });
 }
 
 // Lowest exact match for ticked live listings (same AI check as New listing), shown in the Lowest column.
@@ -3011,25 +3118,25 @@ const sizeFromTitle = (t) => (String(t).match(/\bUS\s?(\d{1,2}(?:\.5)?\s?[WYC]?)
 // the cheapest. Hover for details.
 function liveMatchCell(i) {
   const m = LIVE.match[i.listingId];
-  if (!m) return '<span class="rl-muted">—</span>';
+  if (!m) return '<span class="muted">—</span>';
   if (m.loading) return '<div class="spinner small" title="Finding lowest match…"></div>';
   if (m.error) return `<span class="lm-err" title="${esc(m.error)}">!</span>`;
   const old = lmOld(m);
-  const age = `<small class="lm-age" title="Checked ${agoShort(m.at)} ago${old ? ' — tick it and run 🔎 Lowest again for a fresh price' : ''}">${agoShort(m.at)}</small>`;
+  const age = `<small class="lm-age" title="Checked ${agoShort(m.at)} ago${old ? ' — tick it and run Lowest match again for a fresh price' : ''}">${agoShort(m.at)}</small>`;
   if (!m.best && m.gone)
-    return `<span class="lm-cell ${old ? 'lm-old' : ''}"><span class="rl-muted" title="All ${m.gone} match${m.gone > 1 ? 'es have' : ' has'} sold or ended since the check. Run 🔎 Lowest again to look for new ones.">ended</span>${age}</span>`;
-  if (!m.best) return `<span class="lm-cell ${old ? 'lm-old' : ''}"><span class="rl-muted" title="No exact match on Trade Me${m.filters ? ` (${esc(m.filters)})` : ''} · checked ${m.checked}">none</span>${age}</span>`;
+    return `<span class="lm-cell ${old ? 'lm-old' : ''}"><span class="muted" title="All ${m.gone} match${m.gone > 1 ? 'es have' : ' has'} sold or ended since the check. Run Lowest match again to look for new ones.">ended</span>${age}</span>`;
+  if (!m.best) return `<span class="lm-cell ${old ? 'lm-old' : ''}"><span class="muted" title="No exact match on Trade Me${m.filters ? ` (${esc(m.filters)})` : ''} · checked ${m.checked}">none</span>${age}</span>`;
   const mine = i.buyNow || i.start || 0;
   const diff = Math.round((mine - m.best.price) * 100) / 100;
   const tip = `${m.best.title}${m.best.size ? ` · ${m.best.size}` : ''}${m.best.afterpay ? ' · Afterpay' : ''} · ${diff > 0 ? `you're ${money(diff)} higher` : diff < 0 ? `you're ${money(-diff)} cheaper` : 'same price'}${m.count > 1 ? ` · ${m.count} matches` : ''}${m.gone ? ` · ${m.gone} cheaper match${m.gone > 1 ? 'es' : ''} sold or ended since` : ''}`;
   return `<span class="lm-cell ${old ? 'lm-old' : ''}"><a href="#" class="lm-link ${diff > 0 ? 'lm-err' : 'lm-ok'}" data-lm="${esc(m.best.url)}" title="${esc(tip)}">${dollars(m.best.price)}</a>${age}</span>`;
 }
 function liveMatchStart(list) {
-  if (!S.openai?.hasKey) return toast('Add your OpenAI API key in Settings → AI photos first.');
+  if (!S.openai?.hasKey) return toastError('Add your OpenAI API key in Settings → AI photos first.');
   modal(`
     <h3>Lowest exact match</h3>
-    <p class="hint" style="margin-top:-6px">${list.length} listing${list.length > 1 ? 's' : ''} · AI checks similar Trade Me listings (titles + photos) and keeps only the exact same product · about 4c each</p>
-    <label class="ai-auto"><input type="checkbox" id="lmSize" ${LM.sameSize ? 'checked' : ''}/><span><b>Same size only</b><small>Uses the size in each listing's title (e.g. US10, 8W).</small></span></label>
+    <p class="hint">${list.length} listing${list.length > 1 ? 's' : ''} · AI checks similar Trade Me listings (titles + photos) and keeps only the exact same product · about 4c each</p>
+    <label class="switch-row boxed"><span><b>Same size only</b><small>Uses the size in each listing's title (e.g. US10, 8W).</small></span><input type="checkbox" role="switch" id="lmSize" ${LM.sameSize ? 'checked' : ''}/></label>
     <div class="f"><span>Compare against</span><div class="seg" id="lmAp">${[['any', 'Any listing'], ['only', 'With Afterpay'], ['none', 'Without Afterpay']].map(([v, l]) => `<button data-v="${v}" class="${LM.afterpay === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Check ${list.length}</button></div>`);
   $$('#lmAp button').forEach((b) => (b.onclick = () => ((LM.afterpay = b.dataset.v), $$('#lmAp button').forEach((x) => x.classList.toggle('on', x === b)))));
@@ -3083,17 +3190,17 @@ function aiSectionFor(accountId, category) {
 // time. Reviewing one and clicking "Use as main photo" saves it to that listing on Trade Me; with
 // auto-approve on they're saved as soon as they're made.
 function bulkAiPhotos(list) {
-  if (!S.openai?.hasKey) return toast('Add your OpenAI API key in Settings → AI photos first.');
+  if (!S.openai?.hasKey) return toastError('Add your OpenAI API key in Settings → AI photos first.');
   const accIds = [...new Set(list.map((i) => i.accountId))];
   const secs = accIds.length === 1 ? profList(accIds[0]).filter((s) => s.aiRef) : [];
-  if (!list.some((i) => profList(i.accountId).some((s) => s.aiRef))) return toast('No section has a reference photo yet. Add one under Defaults → section → AI photo.');
+  if (!list.some((i) => profList(i.accountId).some((s) => s.aiRef))) return toastError('No section has a reference photo yet. Add one under Defaults → section → AI photo.');
   const per = (() => {
     const u = S.aiUsage?.[`${S.ai?.model || 'gpt-image-2.6-sunburst'}|${S.ai?.quality || 'high'}`];
     return u?.n ? u.usd / u.n : { medium: 0.04, high: 0.06, xhigh: 0.1 }[S.ai?.quality || 'high'];
   })();
   modal(`
     <h3>AI hero photos</h3>
-    <p class="hint" style="margin-top:-6px">${list.length} listing${list.length > 1 ? 's' : ''} selected · about US$${(per * list.length).toFixed(2)} (≈ NZ$${nzd(per * list.length).toFixed(2)})</p>
+    <p class="hint">${list.length} listing${list.length > 1 ? 's' : ''} selected · about US$${(per * list.length).toFixed(2)} (≈ NZ$${nzd(per * list.length).toFixed(2)})</p>
     <label class="f">Reference photo
       <select id="baSec">
         <option value="">Match each listing's category (else first section with a photo)</option>
@@ -3152,12 +3259,12 @@ async function bulkAiOne(item, secId) {
 
 // Photos on a live listing: reorder, remove, add, or make an AI hero photo, then save to Trade Me.
 async function editLivePhotos(item, { ai = false } = {}) {
-  modal(`<h3>Edit photos</h3><div class="empty"><div class="spinner" style="margin:auto"></div></div>`);
+  modal(`<h3>Edit photos</h3>${waiting()}`);
   let L;
   try {
     L = await api.getListing({ accountId: item.accountId, listingId: item.listingId });
   } catch (err) {
-    modal(`<h3>Edit photos</h3><p style="color:var(--red)">${esc(err.message)}</p><div class="actions"><button class="btn" id="cancel">Close</button></div>`);
+    modal(`<h3>Edit photos</h3><p class="err-text">${esc(err.message)}</p><div class="actions"><button class="btn" id="cancel">Close</button></div>`);
     return ($('#cancel').onclick = closeModal);
   }
   const st = {
@@ -3170,24 +3277,24 @@ async function editLivePhotos(item, { ai = false } = {}) {
   const render = () => {
     const card = modal(`
       <h3>Edit photos</h3>
-      <p class="hint" style="margin:-6px 0 16px">${esc(L.Title)} · #${item.listingId} · ${esc(item.nickname)}</p>
+      <p class="hint">${esc(L.Title)} · #${item.listingId} · ${esc(item.nickname)}</p>
       <div class="images" id="lpImgs">
         ${st.photos
           .map(
-            (p, n) => `<div class="img" draggable="true" data-i="${n}"><img src="${esc(p.src)}" data-full="${esc(p.full || p.src)}" /><span class="tag">${n === 0 ? 'Main' : p.ai ? 'AI' : p.id ? '' : 'New'}</span><button class="x" data-rm="${n}">×</button></div>`,
+            (p, n) => `<div class="img" draggable="true" data-i="${n}"><img src="${esc(p.src)}" data-full="${esc(p.full || p.src)}" alt=""/><span class="tag">${n === 0 ? 'Main' : p.ai ? 'AI' : p.id ? '' : 'New'}</span><button class="x" data-rm="${n}" title="Remove photo">${icon('x', 14, 2.5)}</button></div>`,
           )
           .join('')}
-        <div class="drop" id="lpDrop">＋<br/>Add photos</div>
+        <button type="button" class="drop" id="lpDrop">${icon('imagePlus', 22, 1.7)}<b>Add photos</b></button>
       </div>
       <input type="file" id="lpFile" accept="image/*" multiple hidden />
       <div class="lp-ai">
-        <label class="f" style="margin:0;flex:1">Reference photo from section <select id="lpSec">${st.secs
+        <label class="f">Reference photo from section <select id="lpSec">${st.secs
           .map((s) => `<option value="${esc(s.id)}" ${s.id === st.secId ? 'selected' : ''} ${s.aiRef ? '' : 'disabled'}>${esc(s.name)}${s.aiRef ? '' : ' (no reference photo)'}</option>`)
           .join('')}</select></label>
-        <button class="btn" id="lpAi">✨ Make AI hero photo</button>
+        <button class="btn" id="lpAi">${icon('sparkles')}Make AI hero photo</button>
       </div>
       <p class="hint">Drag to reorder; the first photo is the main one. The AI photo is made from the first non-AI photo.</p>
-      <p class="hint" id="lpMsg" style="color:var(--red)"></p>
+      <p class="hint err-text" id="lpMsg" role="alert"></p>
       <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Save photos</button></div>`);
     card.classList.add('ai-wide');
     $$('#lpImgs [data-rm]').forEach((b) => (b.onclick = () => (st.photos.splice(+b.dataset.rm, 1), render())));
@@ -3220,7 +3327,7 @@ async function editLivePhotos(item, { ai = false } = {}) {
       try {
         st.photos.push({ src: await toJpeg(raw) });
       } catch (err) {
-        toast(err.message);
+        toastError(err.message);
       }
     }
     render();
@@ -3234,7 +3341,7 @@ async function editLivePhotos(item, { ai = false } = {}) {
     const p = await pickAiSource(choices.map((x) => x.src), { onCancel: render });
     if (!p) return;
     const product = p.src ? { src: p.src } : choices[p.index]; // p.src: a photo added just for the AI
-    modal(`<h3>Getting the photo…</h3><div class="empty"><div class="spinner" style="margin:auto"></div></div>`);
+    modal(`<h3>Getting the photo…</h3>${waiting()}`);
     let productSrc;
     try {
       productSrc = product.id ? await toJpeg(await api.fetchImage(product.full)) : product.src;
@@ -3290,13 +3397,13 @@ async function editLivePhotos(item, { ai = false } = {}) {
 function withdrawListing(item, { sold: soldNow = false, price = '' } = {}) {
   const card = modal(`
     <h3>Withdraw this listing?</h3>
-    <div class="hero">${item.picture ? `<img src="${esc(item.picture)}" />` : ''}<div><b>${esc(item.title)}</b><br/><small style="color:var(--muted)">#${item.listingId} · ${esc(item.nickname)}</small></div></div>
-    <div class="seg" id="wdType" style="margin:0 0 16px"><button data-t="0" class="${soldNow ? '' : 'on'}">Didn't sell</button><button data-t="1" class="${soldNow ? 'on' : ''}">Sold elsewhere</button></div>
+    <div class="hero">${item.picture ? `<img src="${esc(item.picture)}" alt=""/>` : ''}<div><b>${esc(item.title)}</b><small>#${item.listingId} · ${esc(item.nickname)}</small></div></div>
+    <div class="seg" id="wdType"><button data-t="0" class="${soldNow ? '' : 'on'}">Didn't sell</button><button data-t="1" class="${soldNow ? 'on' : ''}">Sold elsewhere</button></div>
     <label class="f ${soldNow ? 'hidden' : ''}" id="wdReasonWrap">Reason (optional)<input id="wdReason" maxlength="255" value="No longer selling" /></label>
-    <label class="f ${soldNow ? '' : 'hidden'}" id="wdPriceWrap">Sale price $ (optional)<input id="wdPrice" type="number" min="0" step="0.01" value="${esc(price)}" /></label>
-    ${item.quantity > 1 ? `<p class="hint" style="color:var(--red)">${item.quantity} are listed. Withdrawing ends all of them.</p>` : ''}
+    <label class="f ${soldNow ? '' : 'hidden'}" id="wdPriceWrap"><span>Sale price (optional)</span>${UI.field(`id="wdPrice" type="number" min="0" step="0.01" value="${esc(price)}"`, { pre: '$' })}</label>
+    ${item.quantity > 1 ? `<p class="hint err-text">${item.quantity} are listed. Withdrawing ends all of them.</p>` : ''}
     <p class="hint">It comes off Trade Me straight away. This can't be undone.</p>
-    <p class="hint" id="wdMsg" style="color:var(--red)"></p>
+    <p class="hint err-text" id="wdMsg" role="alert"></p>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn danger" id="go">Withdraw listing</button></div>`);
   let sold = soldNow;
   $$('#wdType button', card).forEach(
@@ -3329,12 +3436,12 @@ function withdrawListing(item, { sold: soldNow = false, price = '' } = {}) {
 
 // Edit a live listing: fetch Trade Me's current form, change a few fields, send the whole form back.
 async function editListing(item) {
-  let card = modal(`<h3>Edit listing</h3><div class="empty"><div class="spinner" style="margin:auto"></div></div>`);
+  let card = modal(`<h3>Edit listing</h3>${waiting()}`);
   let L;
   try {
     L = await api.getListing({ accountId: item.accountId, listingId: item.listingId });
   } catch (err) {
-    card = modal(`<h3>Edit listing</h3><p style="color:var(--red)">${esc(err.message)}</p><div class="actions"><button class="btn" id="cancel">Close</button></div>`);
+    card = modal(`<h3>Edit listing</h3><p class="err-text">${esc(err.message)}</p><div class="actions"><button class="btn" id="cancel">Close</button></div>`);
     $('#cancel', card).onclick = closeModal;
     return;
   }
@@ -3344,15 +3451,15 @@ async function editListing(item) {
   // Trade Me's edit form has no Buy-Now-only flag: a Buy Now price with no start price is one.
   const isBuyNowOnly = !!L.BuyNowPrice && !L.StartPrice;
   const num = (k, label) =>
-    `<label class="f">${label}<input id="ed${k}" type="number" step="0.01" min="0" value="${L[k] ?? ''}" ${lock(k)} /></label>`;
+    `<label class="f"><span>${label}</span>${UI.field(`id="ed${k}" type="number" step="0.01" min="0" value="${L[k] ?? ''}" ${lock(k)}`, { pre: '$' })}</label>`;
   card = modal(`
     <h3>Edit listing</h3>
     <p class="hint modal-sub">#${item.listingId} · ${esc(item.nickname)}</p>
     <label class="f"><span>Title <span class="counter" id="edTitleN"></span></span><input id="edTitle" value="${esc(L.Title || '')}" ${lock('Title')} /></label>
     <div class="row">
-      ${num('BuyNowPrice', 'Buy Now ($)')}
-      ${isBuyNowOnly ? '' : num('StartPrice', 'Start price ($)') + num('ReservePrice', 'Reserve ($)')}
-      ${isBuyNowOnly ? `<label class="f">Quantity<input id="edQuantity" type="number" min="1" step="1" value="${L.Quantity ?? 1}" ${lock('Quantity')} /></label>` : ''}
+      ${num('BuyNowPrice', 'Buy Now')}
+      ${isBuyNowOnly ? '' : num('StartPrice', 'Start price') + num('ReservePrice', 'Reserve')}
+      ${isBuyNowOnly ? `<label class="f"><span>Quantity</span>${UI.field(`id="edQuantity" type="number" min="1" step="1" value="${L.Quantity ?? 1}" ${lock('Quantity')}`, { step: true })}</label>` : ''}
     </div>
     <div class="row">
       <label class="f">SKU<input id="edSKU" value="${esc(L.SKU || '')}" ${lock('SKU')} /></label>
@@ -3360,8 +3467,8 @@ async function editListing(item) {
     </div>
     <label class="f"><span>Description <span class="counter" id="edDescN"></span></span><textarea id="edDesc" rows="9" ${lock('Description')}>${esc(desc)}</textarea></label>
     ${locked.size ? `<p class="hint">Locked by Trade Me right now: ${[...(L.ImmutableFields || [])].map(esc).join(', ')}</p>` : ''}
-    <p class="hint" id="edMsg" style="color:var(--red)"></p>
-    <div class="actions"><button class="btn" id="edDrop" style="margin-right:auto">Edit price</button><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Save changes</button></div>`);
+    <p class="hint err-text" id="edMsg" role="alert"></p>
+    <div class="actions"><button class="btn" id="edDrop">Edit price</button><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Save changes</button></div>`);
   // Jumps to the Edit price popup for just this listing (drop by %, rounding, or type a price).
   $('#edDrop', card).onclick = () => (closeModal(), dropPrices([item]));
   const counts = () => {
@@ -3470,7 +3577,7 @@ const mpSorted = () => [...(MP.items || [])].sort((a, b) => MP_ORDER.indexOf(a.s
 
 function renderMarketplace() {
   if (!envAccounts().length) {
-    view.innerHTML = '<h1>Marketplace</h1><div class="empty">Connect a Trade Me account in Settings first. Marketplace tracks the listings you post to Facebook.</div>';
+    view.innerHTML = pageHead('Marketplace') + UI.empty('No account connected', 'Connect a Trade Me account in Settings first. Marketplace tracks the listings you post to Facebook.', { icon: 'store', action: '<button class="btn primary" data-goto="settings">Open Settings</button>' });
     return;
   }
   // The Facebook page stays put while it's up, so a re-render never reloads what the seller is filling in.
@@ -3478,10 +3585,9 @@ function renderMarketplace() {
   if (MP.items === null && !MP.loading && !MP.error) loadMarketplace();
   const fb = MP.view === 'facebook';
   view.innerHTML = `
-    <h1>Marketplace</h1>
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
-      <div class="seg" id="mpView"><button data-v="items" class="${fb ? '' : 'on'}">Items</button><button data-v="facebook" class="${fb ? 'on' : ''}">Facebook</button></div>
-      ${fb ? '' : `<button class="btn" id="mpRefresh" ${MP.loading ? 'disabled' : ''}>${MP.loading ? 'Loading…' : 'Refresh'}</button>`}
+    ${pageHead('Marketplace', fb ? '' : refreshBtn('mpRefresh', MP.loading))}
+    <div class="toolbar">
+      <div class="seg" id="mpView" aria-label="View"><button data-v="items" class="${fb ? '' : 'on'}">Items</button><button data-v="facebook" class="${fb ? 'on' : ''}">Facebook</button></div>
     </div>
     ${fb ? mpFbHtml() : mpItemsHtml()}`;
   $$('#mpView button').forEach((b) => (b.onclick = () => ((MP.view = b.dataset.v), renderMarketplace())));
@@ -3491,23 +3597,23 @@ function renderMarketplace() {
 }
 
 function mpItemsHtml() {
-  if (MP.items === null) return MP.error ? `<div class="empty" style="color:var(--red)">${esc(MP.error)}</div>` : '<div class="empty"><div class="spinner" style="margin:auto"></div></div>';
+  if (MP.items === null) return MP.error ? loadFailed(MP.error) : UI.skeleton(6);
   const errs = [...MP.errors.map((e) => `${mpNick(e.accountId)}: ${e.error}`), ...(MP.error ? [MP.error] : [])];
-  const banner = errs.length ? `<p class="hint" style="color:var(--red)">Couldn't check Trade Me, so Live and Sold may be out of date. ${errs.map(esc).join(' · ')}</p>` : '';
+  const banner = errs.length ? `<div class="notice bad">${icon('alert')}<p>Couldn't check Trade Me, so Live and Sold may be out of date. ${errs.map(esc).join(' · ')}</p></div>` : '';
   const rows = mpSorted();
-  if (!rows.length) return `${banner}<div class="empty">Nothing posted yet. On the Live page, use ⋯ on a listing and choose Post to Marketplace.</div>`;
-  return `${banner}<div class="rl-table sold-table mp-table">
-    <div class="sold-row rl-head"><span></span><span>Listing</span><span>Price</span><span>Status</span><span></span></div>
+  if (!rows.length) return banner + UI.empty('Nothing posted yet', 'On the Live page, use ⋯ on a listing and choose Post to Marketplace.', { icon: 'store', action: '<button class="btn" data-goto="live">Open Live</button>' });
+  return `${banner}<div class="tbl tbl--mp">
+    <div class="trow trow--head"><span></span><span>Listing</span><span class="r">Price</span><span>Status</span><span></span></div>
     ${rows.map(mpRowHtml).join('')}
   </div>`;
 }
 function mpRowHtml(i) {
   const st = MP_STATE[i.state] || { label: i.state || '', tone: '' };
   const acts = (MP_ACTIONS[i.state] || []).map(([a, l]) => `<button class="btn small ${a === 'remove' ? 'ghost' : ''}" data-mpa="${a}" data-id="${i.listingId}">${l}</button>`).join('');
-  return `<div class="sold-row ${st.muted ? 'mp-row-muted' : ''}">
-    ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-    <span class="rl-title"><b>${esc(i.title)}</b><small class="rl-muted">${esc(mpNick(i.accountId))} · #${i.listingId}</small></span>
-    <span class="rl-num">${dollars(i.price)}</span>
+  return `<div class="trow ${st.muted ? 'is-muted' : ''}">
+    ${thumb(i.picture)}
+    <span class="t-title"><b title="${esc(i.title)}">${esc(i.title)}</b><span class="t-meta">${esc(mpNick(i.accountId))} · #${i.listingId}</span></span>
+    <span class="r num">${dollars(i.price)}</span>
     <span class="mp-state ${st.tone}">${esc(st.label)}</span>
     <span class="mp-actions">${acts}</span>
   </div>`;
@@ -3542,7 +3648,7 @@ async function mpAction(a, id) {
       return void withdrawListing({ ...live, accountId: item.accountId, listingId: id, title: item.title, picture: item.picture, nickname: mpNick(item.accountId), price: item.price, quantity: item.quantity }, { sold: true, price: item.salePrice || '' });
     }
   } catch (err) {
-    toast(err.message, 4000);
+    toastError(err.message, 4000);
   }
 }
 
@@ -3551,8 +3657,8 @@ function mpSoldFlow(item) {
   const card = modal(`
     <h3>Sold on Facebook?</h3>
     <p class="hint">Next, withdraw it from Trade Me so it doesn't sell twice.</p>
-    <label class="f">Sale price $ (optional)<input id="mpSalePrice" type="number" min="0" step="0.01" value="${esc(item.salePrice || item.price || '')}" /></label>
-    <p class="hint" id="mpMsg" style="color:var(--red)"></p>
+    <label class="f"><span>Sale price (optional)</span>${UI.field(`id="mpSalePrice" type="number" min="0" step="0.01" value="${esc(item.salePrice || item.price || '')}"`, { pre: '$' })}</label>
+    <p class="hint err-text" id="mpMsg" role="alert"></p>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Continue</button></div>`);
   $('#cancel', card).onclick = closeModal;
   $('#go', card).onclick = async () => {
@@ -3582,35 +3688,37 @@ async function mpSave(listingId, patch) {
 
 // The Post to Marketplace dialog: the prepared fields (editable, each with Copy), then the ways to post.
 async function postToMarketplace(item) {
-  modal(`<h3>Post to Marketplace</h3><div class="empty"><div class="spinner" style="margin:auto"></div></div>`);
+  modal(`<h3>Post to Marketplace</h3>${waiting()}`);
   let d;
   try {
     d = await api.mpPrepare({ accountId: item.accountId, listingId: item.listingId });
   } catch (err) {
-    const card = modal(`<h3>Post to Marketplace</h3><p class="hint" style="color:var(--red)">${esc(err.message)}</p><div class="actions"><button class="btn ghost" id="cancel">Close</button></div>`);
+    const card = modal(`<h3>Post to Marketplace</h3><p class="hint err-text">${esc(err.message)}</p><div class="actions"><button class="btn ghost" id="cancel">Close</button></div>`);
     $('#cancel', card).onclick = closeModal;
     return;
   }
+  const copyBtn = (id, what) => `<button class="btn small" data-copy="${id}" aria-label="Copy ${what}">${icon('copy')}Copy</button>`;
   const card = modal(`
     <h3>Post to Marketplace</h3>
-    <div class="hero">${item.picture ? `<img src="${esc(item.picture)}" />` : ''}<div><b>${esc(item.title)}</b><br/><small style="color:var(--muted)">#${item.listingId} · ${esc(mpNick(item.accountId))}</small></div></div>
+    <div class="hero">${item.picture ? `<img src="${esc(item.picture)}" alt=""/>` : ''}<div><b>${esc(item.title)}</b><small>#${item.listingId} · ${esc(mpNick(item.accountId))}</small></div></div>
     ${d.photos.length ? `<div class="mp-photos">${d.photos.slice(0, 10).map((u) => `<img src="${esc(u)}" alt="" />`).join('')}</div>` : '<p class="hint">This listing has no photos. Add some on Trade Me before posting.</p>'}
     <div class="mp-fields">
-      <div class="mp-field"><label class="f">Title<input id="mpTitle" maxlength="100" value="${esc(d.title)}" /></label><button class="btn small ghost" data-copy="mpTitle">Copy</button></div>
-      <div class="mp-field"><label class="f">Price $<input id="mpPrice" type="number" min="0" step="1" value="${d.price}" /></label><button class="btn small ghost" data-copy="mpPrice">Copy</button></div>
-      <div class="mp-field"><label class="f">Condition<select id="mpCond">${MP_CONDITIONS.map((c) => `<option ${c === d.condition ? 'selected' : ''}>${c}</option>`).join('')}</select></label><button class="btn small ghost" data-copy="mpCond">Copy</button></div>
-      <div class="mp-field"><label class="f">Description<textarea id="mpDesc" rows="8">${esc(d.description)}</textarea></label><button class="btn small ghost" data-copy="mpDesc">Copy</button></div>
+      <div class="mp-field"><label class="f">Title<input id="mpTitle" maxlength="100" value="${esc(d.title)}" /></label>${copyBtn('mpTitle', 'title')}</div>
+      <div class="mp-field"><label class="f"><span>Price</span>${UI.field(`id="mpPrice" type="number" min="0" step="1" value="${d.price}"`, { pre: '$' })}</label>${copyBtn('mpPrice', 'price')}</div>
+      <div class="mp-field"><label class="f">Condition<select id="mpCond">${MP_CONDITIONS.map((c) => `<option ${c === d.condition ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${copyBtn('mpCond', 'condition')}</div>
+      <div class="mp-field"><label class="f">Description<textarea id="mpDesc" rows="8">${esc(d.description)}</textarea></label>${copyBtn('mpDesc', 'description')}</div>
     </div>
     <p class="hint">Sell with Muse has Muse post it through your Facebook. Post it myself opens Facebook here, with these fields to copy.</p>
-    <p class="hint" id="mpMsg" style="color:var(--red)"></p>
+    <p class="hint err-text" id="mpMsg" role="alert"></p>
     <div class="actions">
       <button class="btn ghost" id="cancel">Cancel</button>
-      ${d.hasKey ? '<button class="btn" id="mpRewrite">✨ Rewrite</button><button class="btn ghost hidden" id="mpUndo">Undo rewrite</button>' : ''}
+      ${d.hasKey ? '<button class="btn" id="mpRewrite">' + icon('sparkles') + 'Rewrite</button><button class="btn ghost hidden" id="mpUndo">Undo rewrite</button>' : ''}
       <button class="btn" id="mpPosted">I've posted it</button>
       <button class="btn" id="mpMe">Post it myself</button>
       <button class="btn primary" id="mpMuse">Sell with Muse</button>
     </div>`);
   const v = () => ({ title: $('#mpTitle').value.trim(), price: Math.round(+$('#mpPrice').value) || 0, condition: $('#mpCond').value, description: $('#mpDesc').value.trim() });
+  card.classList.add('mail-wide');
   // Runs one dialog action; a failure shows under the buttons and the dialog stays open.
   const run = async (btn, fn) => {
     btn.disabled = true;
@@ -3641,7 +3749,7 @@ async function postToMarketplace(item) {
           $('#mpDesc').value = footer && !r.description.includes(footer) ? `${r.description}\n\n${footer}` : r.description;
           $('#mpUndo', card).classList.remove('hidden');
         } finally {
-          rw.textContent = '✨ Rewrite';
+          rw.innerHTML = `${icon('sparkles')}Rewrite`;
           rw.disabled = false;
         }
       });
@@ -3691,9 +3799,9 @@ function mpMuseSteps(item, values, prompt) {
       <li>Attach the photos from the folder that just opened, in order.</li>
       <li>Read the listing Muse shows you, then approve it there. Nothing goes live until you do.</li>
     </ol>
-    <textarea class="mp-prompt" readonly>${esc(prompt)}</textarea>
+    <textarea class="mp-prompt" rows="9" aria-label="Instruction for Muse" readonly>${esc(prompt)}</textarea>
     <p class="hint">Keep Muse set to ask before it sends anything. Connect Messenger in Muse's Settings if you want it to help with buyers.</p>
-    <div class="actions"><button class="btn ghost" id="cancel">Close</button><button class="btn" id="mpCopyPrompt">Copy instruction</button><button class="btn primary" id="mpPosted">I've posted it</button></div>`);
+    <div class="actions"><button class="btn ghost" id="cancel">Close</button><button class="btn" id="mpCopyPrompt">${icon('copy')}Copy instruction</button><button class="btn primary" id="mpPosted">I've posted it</button></div>`);
   $('#cancel', card).onclick = closeModal;
   $('#mpCopyPrompt', card).onclick = () => copyText(prompt);
   $('#mpPosted', card).onclick = async () => {
@@ -3702,7 +3810,7 @@ function mpMuseSteps(item, values, prompt) {
       closeModal();
       toast('Marked as posted on Facebook');
     } catch (err) {
-      toast(err.message, 4000);
+      toastError(err.message, 4000);
     }
   };
   copyText(prompt, true);
@@ -3711,18 +3819,18 @@ function mpMuseSteps(item, values, prompt) {
 function copyText(text, quiet = false) {
   navigator.clipboard.writeText(String(text ?? '')).then(
     () => !quiet && toast('Copied'),
-    () => toast("Couldn't copy. Select the text and copy it by hand.", 3500),
+    () => toastError("Couldn't copy. Select the text and copy it by hand.", 3500),
   );
 }
 
 // The Facebook view: Facebook's own create page in a webview on its own partition (no preload, no scripts from us).
 function mpFbHtml() {
-  return `<div class="card" style="padding:16px">
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
-      <p class="hint" style="margin:0;flex:1">Log in once. If Facebook won't let you log in here, use Open in browser.</p>
+  return `<div class="card web-card">
+    <div class="web-card__bar">
+      <p class="hint">Log in once. If Facebook won't let you log in here, use Open in browser.</p>
       <button class="btn small" id="mpYours">Your listings</button>
-      <button class="btn small" id="mpReload">Reload</button>
-      <button class="btn small" id="mpOpen">Open in browser</button>
+      <button class="btn small" id="mpReload">${icon('refresh')}Reload</button>
+      <button class="btn small" id="mpOpen">${icon('external')}Open in browser</button>
     </div>
     <div id="mpPanel"></div>
     <webview id="mpFb" class="tm-view" src="${MP_FB_HOME}" partition="persist:facebook"></webview>
@@ -3736,7 +3844,7 @@ function bindMpFb() {
 }
 // The posting panel beside the Facebook page: the fields to copy, the photo folder, and I've posted it.
 const mpCopyRow = (label, value, long = false) =>
-  `<div class="mp-copy"><span><small>${label}</small>${long ? `<pre class="mp-text">${esc(value)}</pre>` : `<b>${esc(value)}</b>`}</span><button class="btn small ghost" data-copytext="${esc(value)}">Copy</button></div>`;
+  `<div class="mp-copy"><span><small>${label}</small>${long ? `<pre class="mp-text">${esc(value)}</pre>` : `<b>${esc(value)}</b>`}</span><button class="btn small" data-copytext="${esc(value)}" aria-label="Copy ${label.toLowerCase()}">${icon('copy')}Copy</button></div>`;
 function paintMpPosting() {
   const el = $('#mpPanel');
   if (!el) return;
@@ -3750,12 +3858,12 @@ function paintMpPosting() {
           ${mpCopyRow('Condition', p.condition)}
           ${mpCopyRow('Description', p.description, true)}
         </div>
-        <div class="actions"><button class="btn" id="mpFolder">Open photo folder</button><button class="btn primary" id="mpDone">I've posted it</button></div>
+        <div class="actions"><button class="btn" id="mpFolder">${icon('folder')}Open photo folder</button><button class="btn primary" id="mpDone">I've posted it</button></div>
       </div>`
     : '';
   if (!p) return;
   $('#mpClosePost').onclick = () => ((MP.posting = null), paintMpPosting());
-  $('#mpFolder').onclick = () => api.mpOpenPhotos(p.listingId).catch((e) => toast(e.message, 4000));
+  $('#mpFolder').onclick = () => api.mpOpenPhotos(p.listingId).catch((e) => toastError(e.message, 4000));
   $('#mpDone').onclick = async () => {
     try {
       await mpSave(p.listingId, mpRecord(p.listingId, p, p, { status: 'posted', postedAt: new Date().toISOString() }));
@@ -3763,7 +3871,7 @@ function paintMpPosting() {
       paintMpPosting();
       toast('Marked as posted on Facebook');
     } catch (err) {
-      toast(err.message, 4000);
+      toastError(err.message, 4000);
     }
   };
   el.querySelectorAll('[data-copytext]').forEach((b) => (b.onclick = () => copyText(b.dataset.copytext)));
@@ -3836,7 +3944,7 @@ async function relistSale(sale) {
     toast(`Relisted as #${r.newId}`);
     dataChanged('live', 'relist', 'sold');
   } catch (e) {
-    toast(e.message);
+    toastError(e.message);
   }
 }
 // Prints one parcel's courier label (the sale's buyer address goes on it, and nowhere else).
@@ -3845,38 +3953,30 @@ async function printLabel(sale, parcel) {
     const r = await api.printLabel({ ref: parcel.ref, courier: parcel.courier, address: sale.address });
     toast(r.printer ? `Sent to ${r.printer}` : 'No label printer chosen: showing a preview');
   } catch (e) {
-    toast(e.message, 4000);
+    toastError(e.message, 4000);
   }
 }
 function soldAction(i) {
-  return soldMenuItems(i).length ? `<button class="dots-btn" data-smenu="${i.purchaseId || i.listingId}" title="More">⋯</button>` : '<span></span>';
+  return soldMenuItems(i).length ? `<button class="btn ghost icon-btn small" data-smenu="${i.purchaseId || i.listingId}" title="More" aria-haspopup="menu" aria-label="More for ${esc(i.title)}">${icon('more', 18)}</button>` : '<span></span>';
 }
 // Same popover as Live's ⋯ menu.
-function soldMenu(btn, sale) {
-  $('#rowMenu')?.remove();
-  const r = btn.getBoundingClientRect();
-  const m = document.createElement('div');
-  m.id = 'rowMenu';
-  m.className = 'row-menu';
-  m.style.top = `${r.bottom + 4}px`;
-  m.style.right = `${window.innerWidth - r.right}px`;
-  m.innerHTML = soldMenuItems(sale).map(([a, l]) => `<button data-a="${a}">${l}</button>`).join('');
-  document.body.append(m);
-  const close = () => (m.remove(), document.removeEventListener('click', close));
-  setTimeout(() => document.addEventListener('click', close));
-  m.querySelector('[data-a=courier]')?.addEventListener('click', () => (close(), bookCourier(sale)));
-  m.querySelector('[data-a=fb]')?.addEventListener('click', () => (close(), leaveFeedback(sale)));
-  m.querySelector('[data-a=email]')?.addEventListener('click', () => (close(), sendEmail(sale)));
-  m.querySelector('[data-a=print]')?.addEventListener('click', () => (close(), printLabel(sale, sale.parcels[0])));
+const SOLD_MENU = {
+  courier: ['truck', bookCourier],
+  print: ['printer', (sale) => printLabel(sale, sale.parcels[0])],
+  fb: ['star', leaveFeedback],
+  email: ['mail', sendEmail],
   // Same import as Live's "Sell similar": fills New listing with this listing's details.
-  m.querySelector('[data-a=relist]')?.addEventListener('click', () => (close(), relistSale(sale)));
-  m.querySelector('[data-a=similar]')?.addEventListener('click', () => (close(), importListing(String(sale.listingId), sale.accountId).catch((e) => toast(e.message))));
+  similar: ['copy', (sale) => importListing(String(sale.listingId), sale.accountId).catch((e) => toastError(e.message))],
+  relist: ['repeat', relistSale],
+};
+function soldMenu(btn, sale) {
+  UI.menu(btn, soldMenuItems(sale).map(([a, label]) => ({ id: a, label, icon: SOLD_MENU[a][0], run: () => SOLD_MENU[a][1](sale) })), { align: 'end' });
 }
 // Shipping column: NZ Post's latest update (click for full tracking), or where the parcel is up to without one.
 function shipCell(i) {
   if (i.parcels?.length) return trackButton(i);
   // Buyer picked shipping and nothing's booked yet: the cell books the courier.
-  if (i.purchaseId && !i.pickup && !i.booked) return `<button class="trk-cell trk-link trk-go" data-book="${i.purchaseId}" title="Book a courier for this sale on Trade Me">📦 Book courier</button>`;
+  if (i.purchaseId && !i.pickup && !i.booked) return `<button class="trk-cell trk-link trk-book" data-book="${i.purchaseId}" title="Book a courier for this sale on Trade Me">${icon('truck', 15)}Book courier</button>`;
   const text = i.pickup ? 'Pickup' : i.booked ? 'Courier booked' : 'Not booked';
   return `<span class="trk-cell trk-wait">${text}</span>`;
 }
@@ -3885,13 +3985,12 @@ function leaveFeedback(sale) {
   if (!sale) return;
   const card = modal(`
     <h3>Leave feedback</h3>
-    <p class="hint" style="font-size:14px;margin:0">Positive feedback for ${esc(sale.buyer || 'the buyer')} on ${esc(sale.title)}. It's posted under your name and can't be edited afterwards.</p>
-    <label class="f" style="margin-top:10px">Comment <textarea id="fbText" rows="4" spellcheck="true"></textarea></label>
-    <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
-      <button class="btn small" id="fbGen">Generate with AI</button>
-      <span class="hint" id="fbCount" style="margin:0"></span>
+    <p class="hint">Positive feedback for ${esc(sale.buyer || 'the buyer')} on ${esc(sale.title)}. It's posted under your name and can't be edited afterwards.</p>
+    <label class="f">Comment <span class="counter" id="fbCount"></span><textarea id="fbText" rows="4" spellcheck="true"></textarea></label>
+    <div class="flow">
+      <button class="btn small" id="fbGen">${icon('sparkles')}Generate with AI</button>
+      <p class="hint" id="fbNote" role="status"></p>
     </div>
-    <p class="hint" id="fbNote" style="margin:6px 0 0"></p>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="fbGo">Leave feedback</button></div>`);
   const txt = $('#fbText', card);
   const go = $('#fbGo', card);
@@ -3907,7 +4006,7 @@ function leaveFeedback(sale) {
     const gen = $('#fbGen', card);
     gen.disabled = true;
     gen.textContent = 'Writing…';
-    note.style.color = '';
+    note.classList.remove('err-text');
     note.textContent = '';
     try {
       const r = await api.feedbackGenerate();
@@ -3915,11 +4014,11 @@ function leaveFeedback(sale) {
       count();
       note.textContent = r.ai ? 'Draft from AI. Edit it if you like.' : "AI didn't answer, so this is a built-in comment. Edit it if you like.";
     } catch (e) {
-      note.style.color = 'var(--red)';
+      note.classList.add('err-text');
       note.textContent = e.message;
     } finally {
       gen.disabled = false;
-      gen.textContent = 'Generate with AI';
+      gen.innerHTML = `${icon('sparkles')}Generate with AI`;
     }
   };
   go.onclick = async () => {
@@ -3932,7 +4031,7 @@ function leaveFeedback(sale) {
       renderSold();
       toast('Feedback left');
     } catch (e) {
-      note.style.color = 'var(--red)';
+      note.classList.add('err-text');
       note.textContent = e.message;
       go.textContent = 'Leave feedback';
       count();
@@ -3947,9 +4046,9 @@ function sendEmail(sale) {
   const from = S.gmail?.accounts?.[sale.accountId]?.email || '';
   const card = modal(`
     <h3>Send email</h3>
-    <p class="hint" id="mailHint" style="font-size:14px;margin:0"></p>
-    <div id="mailBody"><p class="hint" style="margin:14px 0 0">Loading preview…</p></div>
-    <p class="hint" id="mailNote" style="margin:8px 0 0"></p>
+    <p class="hint" id="mailHint"></p>
+    <div id="mailBody" class="stack">${waiting('Loading preview…')}</div>
+    <p class="hint" id="mailNote" role="status"></p>
     <div class="actions" id="mailActions"><button class="btn ghost" id="mailCancel">Cancel</button><button class="btn primary" id="mailGo" disabled>Send email</button></div>`);
   card.classList.add('mail-wide');
   $('#mailCancel', card).onclick = closeModal;
@@ -3960,8 +4059,8 @@ function sendEmail(sale) {
       if (!$('#mailBody', card)) return; // closed or replaced meanwhile
       $('#mailHint', card).textContent = `To ${p.toName} · from ${from}`;
       $('#mailBody', card).innerHTML = `
-        <div style="font-weight:700;margin:14px 0 0">${esc(p.subject)}</div>
-        ${p.collected ? `<p class="hint" style="font-size:13px;margin:6px 0 0">NZ Post shows this parcel has been collected. The email still says it will be picked up ${esc(p.pickup)}.</p>` : ''}
+        <b>${esc(p.subject)}</b>
+        ${p.collected ? `<p class="hint">NZ Post shows this parcel has been collected. The email still says it will be picked up ${esc(p.pickup)}.</p>` : ''}
         <iframe class="mail-frame" sandbox="" title="Email preview"></iframe>`;
       $('.mail-frame', card).srcdoc = p.html;
       if (p.alreadySent) note.textContent = 'This buyer has already been emailed about this sale.';
@@ -3970,7 +4069,7 @@ function sendEmail(sale) {
       go.onclick = async () => {
         go.disabled = true;
         go.textContent = 'Sending…';
-        note.style.color = '';
+        note.classList.remove('err-text');
         note.textContent = '';
         try {
           const r = await api.gmailSendSale({ accountId: sale.accountId, purchaseId: sale.purchaseId });
@@ -3981,7 +4080,7 @@ function sendEmail(sale) {
           renderSold();
           toast(`Emailed ${r.firstName}`);
         } catch (e) {
-          note.style.color = 'var(--red)';
+          note.classList.add('err-text');
           note.textContent = e.message;
           go.textContent = 'Send email';
           go.disabled = false;
@@ -3990,7 +4089,7 @@ function sendEmail(sale) {
     },
     (e) => {
       if (!$('#mailBody', card)) return;
-      $('#mailBody', card).innerHTML = `<p class="hint" style="color:var(--red);margin:14px 0 0">${esc(e.message)}</p>`;
+      $('#mailBody', card).innerHTML = `<p class="hint err-text">${esc(e.message)}</p>`;
       $('#mailActions', card).innerHTML = '<button class="btn primary" id="mailClose">Close</button>';
       $('#mailClose', card).onclick = closeModal;
     },
@@ -4023,73 +4122,68 @@ function renderSold() {
   const mode = single ? SOLD.view[SOLD.scope] || (loadedHere && !SOLD.items.length ? 'page' : 'list') : 'list';
   const silent = !single && SOLD.items ? accs.filter((a) => !SOLD.items.some((i) => i.accountId === a.id)) : [];
 
+  const row = (i) => {
+    const cut = i.processing + i.success + i.courier;
+    return `<div class="trow">
+      ${thumb(i.picture)}
+      <span class="t-title"><b title="${esc(i.title)}">${esc(i.title)}</b><span class="t-meta"><a href="#" data-url="${esc(i.url)}" title="Open on Trade Me">to ${esc(i.buyer || 'buyer')}${i.status ? ' · ' + esc(i.status) : ''}</a>${showAcc ? `<span>${esc(i.nickname)}</span>` : ''}${relistable(i) ? '<i class="pay-tag tone-sand" title="This sale took the last one: the listing has ended. Relist it from ⋯">Sold out</i>' : ''}</span></span>
+      <span class="t-two"><span>${i.soldDate ? when(i.soldDate) : ''}</span><small>Qty ${i.qty || 1}</small></span>
+      <span class="r t-two"><span>${dollars(i.total)}</span><small>${i.method ? `<i class="pay-tag p${i.method}">${PAY_NAME[i.method] || 'Other'}</i>` : `<i class="pay-tag tone-amber">${i.pending ? 'Pending' : 'Unpaid'}</i>`}</small></span>
+      <span class="r muted num" title="${esc([i.processing && `${PAY_NAME[i.method] || 'Payment'} fee ${money(i.processing)}`, i.success && `success fee ${money(i.success)}`, i.courier && `courier ${money(i.courier)}`].filter(Boolean).join(' + '))}">${cut ? '−' + money(cut) : '—'}</span>
+      <span class="r num payout-num">${dollars(i.payout)}</span>
+      ${shipCell(i)}
+      ${soldAction(i)}
+    </div>`;
+  };
+
   view.innerHTML = `
-    <h1>Sold</h1>
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
-      <select id="soldAcc" style="width:auto;min-width:200px">
-        <option value="all" ${SOLD.scope === 'all' ? 'selected' : ''}>All accounts</option>
-        ${accs.map((a) => `<option value="${a.id}" ${a.id === SOLD.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
-      </select>
+    ${pageHead('Sold', `<button class="btn" id="soldCourier" title="Open Trade Me's Book a courier page">${icon('truck')}Book a courier</button>${refreshBtn('soldRefresh', SOLD.loading)}`)}
+    <div class="toolbar">
+      ${accs.length ? `<select id="soldAcc" aria-label="Account">${accountOptions(accs, SOLD.scope, true)}</select>` : ''}
       ${catHtml}
-      <button class="btn" id="soldRefresh" ${SOLD.loading ? 'disabled' : ''}>${SOLD.loading ? 'Loading…' : 'Refresh'}</button>
-      <button class="btn" id="soldCourier" title="Open Trade Me's Book a courier page">📦 Book a courier</button>
-      ${single ? `<div class="seg" id="soldMode"><button data-m="list" class="${mode === 'list' ? 'on' : ''}">Sales list</button><button data-m="page" class="${mode === 'page' ? 'on' : ''}">Trade Me page</button></div>` : ''}
-      <div class="seg ${mode === 'page' ? 'hidden' : ''}" id="soldDays" style="margin-left:auto">
+      ${single ? `<div class="seg" id="soldMode" aria-label="View"><button data-m="list" class="${mode === 'list' ? 'on' : ''}">Sales list</button><button data-m="page" class="${mode === 'page' ? 'on' : ''}">Trade Me page</button></div>` : ''}
+      <div class="seg push ${mode === 'page' ? 'hidden' : ''}" id="soldDays" aria-label="Sold in the last">
         ${[7, 14, 30, 45].map((d) => `<button data-d="${d}" class="${SOLD.days === d ? 'on' : ''}">${d} days</button>`).join('')}
       </div>
     </div>
     ${
       mode === 'page'
-        ? `<div class="card" style="padding:16px">
-            <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px">
-              <p class="hint" style="margin:0;flex:1">Trade Me's own Sold page for ${esc(accs.find((a) => a.id === SOLD.scope)?.nickname)}. It covers every sale, including newer-platform listings. Log in on it once (same login as Questions).</p>
-              <button class="btn small" id="tmReload">Reload</button>
-              <button class="btn small" id="tmOpen">Open in browser</button>
+        ? `<div class="card web-card">
+            <div class="web-card__bar">
+              <p class="hint">Trade Me's own Sold page for ${esc(accs.find((a) => a.id === SOLD.scope)?.nickname)}. It covers every sale, including newer-platform listings. Log in on it once (same login as Questions).</p>
+              <button class="btn small" id="tmReload">${icon('refresh')}Reload</button>
+              <button class="btn small" id="tmOpen">${icon('external')}Open in browser</button>
             </div>
             ${loginBarHtml(SOLD.scope)}
             <webview id="tmView" class="tm-view" src="${TM_SOLD_URL}" partition="${esc(webPartition(SOLD.scope))}"></webview>
           </div>`
         : SOLD.error
-        ? `<div class="empty" style="color:var(--red)">${esc(SOLD.error)}</div>`
+        ? loadFailed(SOLD.error)
         : !SOLD.items
-          ? `<div class="empty">${accs.length ? '<div class="spinner" style="margin:auto"></div>' : 'Connect an account in Settings.'}</div>`
-          : `<div class="sold-stats">
-              <div><span>Sales</span><b>${items.length}</b></div>
-              <div><span>Buyers paid</span><b>${dollars(sum('total'))}</b></div>
-              <div><span>Fees${courier ? ' + courier' : ''}</span><b>${fees ? '−' + money(fees) : '$0.00'}</b></div>
-              <div class="payout-stat"><span>Your payout</span><b>${dollars(sum('payout'))}</b></div>
+          ? accs.length
+            ? UI.skelStats(4) + UI.skeleton(8)
+            : noAccounts()
+          : `<div class="stats stats--lead">
+              ${stat('Your payout', bigMoney(sum('payout')))}
+              ${stat('Sales', items.length)}
+              ${stat('Buyers paid', bigMoney(sum('total')))}
+              ${stat(`Fees${courier ? ' + courier' : ''}`, fees ? bigMoney(-fees) : '$0.00')}
             </div>
-            ${searchBox('soldQ', SOLD.q || '', 'Search title, buyer, # or tracking number')}
+            <div class="toolbar">${searchBox('soldQ', SOLD.q || '', 'Search title, buyer, # or tracking number')}</div>
             ${
               !items.length
-                ? `<div class="empty">No sales in the last ${SOLD.days} days.</div>`
-                : `<div class="rl-table sold-table ${showAcc ? 'with-acc' : ''}">
-                    <div class="sold-row rl-head"><span></span><span>Listing</span>${showAcc ? '<span>Account</span>' : ''}<span>Sold</span><span>Qty</span><span>Paid via</span><span>Total</span><span>Fees</span><span>Payout</span><span>Shipping</span><span></span></div>
-                    ${items
-                      .map(
-                        (i) => `<div class="sold-row">
-                          ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">to ${esc(i.buyer || 'buyer')}${i.status ? ' · ' + esc(i.status) : ''}</a>${relistable(i) ? '<i class="pay-tag sold-out" title="This sale took the last one: the listing has ended. Relist it from ⋯">Sold out</i>' : ''}</span>
-                          ${showAcc ? `<span class="rl-muted">${esc(i.nickname)}</span>` : ''}
-                          <span class="rl-muted">${i.soldDate ? when(i.soldDate) : ''}</span>
-                          <span class="rl-num">${i.qty || 1}</span>
-                          <span>${i.method ? `<i class="pay-tag p${i.method}">${PAY_NAME[i.method] || 'Other'}</i>` : `<i class="pay-tag">${i.pending ? 'Pending' : 'Unpaid'}</i>`}</span>
-                          <span class="rl-num">${dollars(i.total)}</span>
-                          <span class="rl-muted" title="${esc([i.processing && `${PAY_NAME[i.method] || 'Payment'} fee ${money(i.processing)}`, i.success && `success fee ${money(i.success)}`, i.courier && `courier ${money(i.courier)}`].filter(Boolean).join(' + '))}">${i.processing + i.success + i.courier ? '−' + money(i.processing + i.success + i.courier) : '—'}</span>
-                          <span class="rl-num payout-num">${dollars(i.payout)}</span>
-                          ${shipCell(i)}
-                          ${soldAction(i)}
-                        </div>`,
-                      )
-                      .join('')}
+                ? UI.empty(SOLD.q ? 'Nothing matches that search' : `No sales in the last ${SOLD.days} days`, '', { icon: SOLD.q ? 'search' : 'dollar' })
+                : `<div class="tbl tbl--sold">
+                    <div class="trow trow--head"><span></span><span>Listing</span><span>Sold</span><span class="r">Total</span><span class="r">Fees</span><span class="r">Payout</span><span>Shipping</span><span></span></div>
+                    ${items.map(row).join('')}
                   </div>`
             }
             ${
               silent.length
-                ? `<div class="sold-silent">No sales came through the API for ${silent.map((a) => `<b>${esc(a.nickname)}</b>`).join(', ')}. Their listings are probably on Trade Me's newer platform.
-                    ${silent.map((a) => `<button class="btn small" data-tmsold="${a.id}">Open ${esc(a.nickname)}'s Trade Me Sold page</button>`).join('')}</div>`
+                ? `<div class="notice">${icon('info')}<p>No sales came through the API for ${silent.map((a) => `<b>${esc(a.nickname)}</b>`).join(', ')}. Their listings are probably on Trade Me's newer platform.</p>
+                    <div class="flow">${silent.map((a) => `<button class="btn small" data-tmsold="${a.id}">Open ${esc(a.nickname)}'s Trade Me Sold page</button>`).join('')}</div></div>`
                 : single && mode === 'list'
-                  ? '<p class="hint">Missing sales? Listings on Trade Me\'s newer platform don\'t come through the API. Switch to "Trade Me page" to see them.</p>'
+                  ? '<p class="hint after">Missing sales? Listings on Trade Me\'s newer platform don\'t come through the API. Switch to "Trade Me page" to see them.</p>'
                   : ''
             }`
     }`;
@@ -4100,7 +4194,7 @@ function renderSold() {
   $$('[data-book]').forEach((b) => (b.onclick = (e) => (e.stopPropagation(), bookCourier(saleBy(b.dataset.book)))));
   bindSearch('soldQ', (v) => (SOLD.q = v), renderSold);
   $('#soldCourier').onclick = () => bookCourierGeneral(SOLD.scope);
-  $('#soldAcc').onchange = (e) => {
+  if ($('#soldAcc')) $('#soldAcc').onchange = (e) => {
     SOLD.scope = e.target.value;
     loadSold();
   };
@@ -4192,12 +4286,12 @@ function renderQuestions() {
     const right = l.koru
       ? l.qaCount != null
         ? `<small class="q-total" data-qa="${l.listingId}">${l.qaCount}</small>`
-        : `<small class="q-total" data-qa="${l.listingId}">↗</small>`
+        : `<small class="q-total" data-qa="${l.listingId}">${icon('external', 14)}</small>`
       : un
         ? `<i class="q-count">${un}</i>`
         : `<small class="q-total">${l.questions.length}</small>`;
     return `<button class="q-item ${l.listingId === Q.selected ? 'on' : ''}" data-l="${l.listingId}">
-      ${l.picture ? `<img src="${esc(l.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
+      ${thumb(l.picture)}
       <span class="q-item-text"><b>${esc(l.title || 'Listing #' + l.listingId)}</b><small>${esc(l.koru ? 'Open to view questions' : l.questions.at(-1)?.comment || 'No questions yet')}</small></span>
       ${right}
     </button>`;
@@ -4207,28 +4301,31 @@ function renderQuestions() {
   const me = accs.find((a) => a.id === Q.accountId);
 
   view.innerHTML = `
-    <h1>Questions</h1>
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-      <select id="qAcc" style="width:auto;min-width:200px">${accs.map((a) => `<option value="${a.id}" ${a.id === Q.accountId ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('') || '<option>No accounts</option>'}</select>
+    ${pageHead('Questions', refreshBtn('qRefresh', Q.loading, Q.loading || !Q.accountId))}
+    <div class="toolbar">
+      <select id="qAcc" aria-label="Account">${accountOptions(accs, Q.accountId) || '<option>No accounts</option>'}</select>
       ${catHtml}
-      <button class="btn" id="qRefresh" ${Q.loading || !Q.accountId ? 'disabled' : ''}>${Q.loading ? 'Loading…' : 'Refresh'}</button>
-      <div class="seg" id="qFilter" style="margin-left:auto">
+      <div class="seg push" id="qFilter" aria-label="Show">
         <button data-f="unanswered" class="${Q.filter === 'unanswered' ? 'on' : ''}">Unanswered${totalUn ? ` (${totalUn})` : ''}</button>
         <button data-f="all" class="${Q.filter === 'all' ? 'on' : ''}">All</button>
       </div>
     </div>
     ${
       Q.error
-        ? `<div class="empty" style="color:var(--red)">${esc(Q.error)}</div>`
+        ? loadFailed(Q.error)
         : !Q.data
-          ? `<div class="empty">${Q.loading || Q.accountId ? '<div class="spinner" style="margin:auto"></div>' : 'Connect an account in Settings.'}</div>`
+          ? Q.loading || Q.accountId
+            ? UI.skeleton(6)
+            : noAccounts()
           : !shown.length
-            ? `<div class="empty">${Q.filter === 'unanswered' ? `All caught up — no unanswered questions.${koruAll.length ? `<br/><small>${koruAll.length} newer-platform listing${koruAll.length > 1 ? 's' : ''} can only be checked on Trade Me's page — see <a href="#" id="qSeeAll">All</a>.</small>` : ''}` : 'No questions on your current listings.'}</div>`
+            ? Q.filter === 'unanswered'
+              ? UI.empty('All caught up', `No unanswered questions.${koruAll.length ? ` ${koruAll.length} newer-platform listing${koruAll.length > 1 ? 's' : ''} can only be checked on Trade Me's page — see <a href="#" id="qSeeAll">All</a>.` : ''}`, { icon: 'check' })
+              : UI.empty('No questions on your current listings', '', { icon: 'question' })
             : `<div class="q-layout">
                 <div class="q-list">
                   ${apiShown.map(itemHtml).join('')}
                   ${Q.filter === 'unanswered' && koruAll.length ? `<div class="q-group">+ ${koruAll.length} newer-platform listing${koruAll.length > 1 ? 's' : ''} under <a href="#" id="qSeeAll">All</a></div>` : ''}
-                  ${koruShown.length ? `<div class="q-group">Newer Trade Me listings <span title="These are on Trade Me's newer platform, which the API can't read questions from. They open Trade Me's own page instead.">ⓘ</span></div>${koruShown.map(itemHtml).join('')}` : ''}
+                  ${koruShown.length ? `<div class="q-group">Newer Trade Me listings <span class="q-info" tabindex="0" title="These are on Trade Me's newer platform, which the API can't read questions from. They open Trade Me's own page instead.">${icon('info', 14)}</span></div>${koruShown.map(itemHtml).join('')}` : ''}
                 </div>
                 <div class="q-thread card">${sel ? (sel.koru ? koruHtml(sel) : threadHtml(sel, me)) : ''}</div>
               </div>`
@@ -4265,17 +4362,17 @@ function renderQuestions() {
 // tracking number Trade Me attaches to the sale shows up.
 function bookCourier(sale) {
   if (!sale) return;
-  api.openCourier({ accountId: sale.accountId, purchaseId: sale.purchaseId, listingId: sale.listingId, title: sale.title }).catch((e) => toast(e.message));
+  api.openCourier({ accountId: sale.accountId, purchaseId: sale.purchaseId, listingId: sale.listingId, title: sale.title }).catch((e) => toastError(e.message));
 }
 // Trade Me's general Book a courier page, signed in as one account (asks which when showing all).
 function bookCourierGeneral(scope) {
   const accs = envAccounts();
-  const open = (id) => api.openCourier({ accountId: id }).catch((e) => toast(e.message));
+  const open = (id) => api.openCourier({ accountId: id }).catch((e) => toastError(e.message));
   if (scope && scope !== 'all') return open(scope);
   if (accs.length === 1) return open(accs[0].id);
   modal(`<h3>Book a courier</h3>
-    <p class="hint" style="margin-top:-6px">Which account is sending it?</p>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 4px">${accs.map((a) => `<button class="btn ${a.id === S.defaultAccountId ? 'primary' : ''}" data-acc="${esc(a.id)}">${esc(a.nickname)}</button>`).join('')}</div>
+    <p class="hint">Which account is sending it?</p>
+    <div class="flow">${accs.map((a) => `<button class="btn ${a.id === S.defaultAccountId ? 'primary' : ''}" data-acc="${esc(a.id)}">${esc(a.nickname)}</button>`).join('')}</div>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button></div>`);
   $('#cancel').onclick = closeModal;
   $$('[data-acc]').forEach((b) => (b.onclick = () => (closeModal(), open(b.dataset.acc))));
@@ -4307,7 +4404,7 @@ function trackButton(sale) {
 }
 async function showTracking(sale) {
   if (!sale) return;
-  const card = modal(`<h3>Tracking</h3><div class="empty"><div class="spinner" style="margin:auto"></div></div>`);
+  const card = modal(`<h3>Tracking</h3>${waiting()}`);
   let data;
   try {
     data = await api.trackStatus(sale.parcels.map((p) => p.ref));
@@ -4318,15 +4415,15 @@ async function showTracking(sale) {
   const when = (iso) => new Date(iso).toLocaleString('en-NZ', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
   modal(`
     <h3>Tracking</h3>
-    <p class="hint" style="margin:-6px 0 16px">${esc(sale.title)} · to ${esc(sale.buyer || 'buyer')}</p>
+    <p class="hint">${esc(sale.title)} · to ${esc(sale.buyer || 'buyer')}</p>
     ${sale.parcels
       .map((p, n) => {
         const t = data[p.ref] || {};
         return `<div class="trk-box">
-          <div class="trk-head"><b>${esc(p.courier || 'Courier')}</b><code>${esc(groupRef(p.ref))}</code><button class="btn small" data-print="${n}">Print label</button><a href="#" data-url="${esc(t.url || p.url)}">Open on NZ Post</a></div>
+          <div class="trk-head"><b>${esc(p.courier || 'Courier')}</b><code>${esc(groupRef(p.ref))}</code><button class="btn small" data-print="${n}">${icon('printer')}Print label</button><button class="btn small ghost" data-url="${esc(t.url || p.url)}">${icon('external')}Open on NZ Post</button></div>
           ${
             t.error
-              ? `<p style="color:var(--red)">${esc(t.error)}</p>`
+              ? `<p class="err-text">${esc(t.error)}</p>`
               : (t.events || []).length
                 ? `<ol class="trk-events">${t.events.map((e) => `<li><b>${esc(e.status)}</b><span>${esc(e.description)}</span><small>${when(e.at)}</small></li>`).join('')}</ol>`
                 : '<p class="hint">No tracking events yet.</p>'
@@ -4346,10 +4443,10 @@ function koruHtml(l) {
   return `
     <div class="q-head">
       ${l.picture ? `<img src="${esc(l.picture)}" alt=""/>` : ''}
-      <div style="flex:1;min-width:0"><b>${esc(l.title)}</b><a href="#" data-url="${esc(l.url)}">#${l.listingId} · Open in browser</a></div>
-      <button class="btn small" id="tmReload">Reload</button>
+      <div><b>${esc(l.title)}</b><a href="#" data-url="${esc(l.url)}">#${l.listingId} · Open in browser</a></div>
+      <button class="btn small push" id="tmReload">${icon('refresh')}Reload</button>
     </div>
-    <p class="hint" style="margin:12px 0">Shown from Trade Me's own page. Log in on it once per account and you can read and reply to questions right here.</p>
+    <p class="hint">Shown from Trade Me's own page. Log in on it once per account and you can read and reply to questions right here.</p>
     ${loginBarHtml(Q.accountId)}
     <webview id="tmView" class="tm-view" src="${esc(l.url)}" partition="${esc(webPartition(Q.accountId))}"></webview>`;
 }
@@ -4402,7 +4499,7 @@ function wireTmView(l) {
 function threadHtml(l, me) {
   const sellerName = me?.nickname || 'You';
   const avatar = (who, photo) =>
-    photo ? `<img class="q-av" src="${esc(photo)}" alt=""/>` : `<span class="q-av ${who}">${who === 'seller' ? esc(sellerName[0]?.toUpperCase() || 'S') : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>'}</span>`;
+    photo ? `<img class="q-av" src="${esc(photo)}" alt=""/>` : `<span class="q-av ${who}">${who === 'seller' ? esc(sellerName[0]?.toUpperCase() || 'S') : icon('user')}</span>`;
   const sellerMsg = (text, date) => `
     <div class="q-msg seller">${avatar('seller')}<div class="q-bubble">${esc(text)}</div></div>
     <div class="q-meta">${esc(sellerName)} • ${qTime(date)}</div>`;
@@ -4425,7 +4522,7 @@ function threadHtml(l, me) {
               ? sellerMsg(q.answer, q.answerDate)
               : `<div class="q-reply">${avatar('seller')}
                   <div class="q-reply-box">
-                    <textarea data-q="${q.id}" maxlength="500" rows="2" placeholder="Answer ${esc(q.asker?.nickname || 'this question')}…" ${Q.sending[q.id] ? 'disabled' : ''}>${esc(Q.drafts[q.id] || '')}</textarea>
+                    <textarea data-q="${q.id}" maxlength="500" rows="2" aria-label="Your answer" placeholder="Answer ${esc(q.asker?.nickname || 'this question')}…" ${Q.sending[q.id] ? 'disabled' : ''}>${esc(Q.drafts[q.id] || '')}</textarea>
                     <div class="q-reply-foot"><small>Ctrl+Enter to send</small><button class="btn small ghost" data-dismiss="${q.id}">Mark answered</button><button class="btn small primary" data-q="${q.id}" ${Q.sending[q.id] ? 'disabled' : ''}>${Q.sending[q.id] ? 'Sending…' : 'Reply'}</button></div>
                   </div>
                 </div>`
@@ -4447,7 +4544,7 @@ async function sendAnswer(listing, qid) {
     delete Q.drafts[qid];
     toast('Answer sent');
   } catch (err) {
-    toast(err.message);
+    toastError(err.message);
   }
   delete Q.sending[qid];
   updateQBadge();
@@ -4467,7 +4564,7 @@ async function fillFromListings(p, accountId, save) {
   try {
     r = await api.templatesFromListings({ accountId, categoryNumber: p.category?.number || '', shipping: shipOptions(p.shipping) });
   } catch (err) {
-    return toast(err.message, 6000);
+    return toastError(err.message, 6000);
   } finally {
     btn.disabled = false;
     btn.textContent = 'Fill from my listings';
@@ -4487,7 +4584,7 @@ async function fillFromListings(p, accountId, save) {
   $('#useTpl', card).onclick = () => {
     closeModal();
     // Only write if the section is still on screen; otherwise the closed-over profile list is stale.
-    if (!btn.isConnected) return toast('Templates not saved: you left that section. Run it again.', 5000);
+    if (!btn.isConnected) return toastError('Templates not saved: you left that section. Run it again.', 5000);
     p.titleTemplate = r.title;
     p.descriptionTemplate = r.description;
     $('#tTitle').value = r.title;
@@ -4517,7 +4614,7 @@ function previewTemplates(p) {
       <div class="tpl-prev-label">Description</div>
       <div class="tpl-prev-desc">${desc.trim() ? esc(desc) : '<span class="tpl-empty">Description template is empty</span>'}</div>
     </div>
-    ${shipErr ? `<p class="hint" style="color:var(--red)">${esc(shipErr)}</p>` : ''}
+    ${shipErr ? `<p class="hint err-text">${esc(shipErr)}</p>` : ''}
     <div class="actions"><button class="btn primary" id="cancel">Close</button></div>`);
   $('#cancel', card).onclick = closeModal;
 }
@@ -4621,6 +4718,7 @@ async function loadAnalytics() {
   if (current === 'analytics') renderAnalytics();
 }
 
+const relisted = (n) => ` <small class="muted relists" title="Relisted ${n}×">${icon('repeat', 12)}${n}</small>`;
 function renderAnalytics() {
   const accs = envAccounts();
   if (!AN.loading && (!AN.sales || AN.loadedFor !== AN.scope) && !AN.error && accs.length) return loadAnalytics();
@@ -4704,13 +4802,13 @@ function renderAnalytics() {
   };
   const groupTable = (title, rows) =>
     rows.length
-      ? `<div class="card an-card"><h2>${title}</h2><div class="an-table">
+      ? `<section class="section"><div class="section__head"><h2>${title}</h2></div><div class="an-table">
           <div class="an-row an-head"><span></span><span>Sold</span><span>Payout</span><span>Avg price</span><span>Time to sell</span><span>Avg drop</span></div>
           ${rows
             .slice(0, 12)
             .map((r) => `<div class="an-row"><span class="an-name">${esc(r.k)}</span><span>${r.n}</span><span>${dollars(r.net)}</span><span>${dollars(r.avgPrice)}</span><span>${anDays(r.ttl)}</span><span>${anPct(r.drop)}</span></div>`)
             .join('')}
-        </div></div>`
+        </div></section>`
       : '';
   const PAY = { 32: 'Ping', 64: 'Afterpay', 4: 'Cash', 0: 'Not paid yet' };
   const pays = Object.entries(PAY)
@@ -4722,42 +4820,42 @@ function renderAnalytics() {
   const when = (iso) => (iso ? new Date(iso).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }) : '—');
   const units = sales.reduce((t, s) => t + (s.qty || 1), 0);
 
+  const withFirst = sales.filter((s) => s.firstPrice).length;
   view.innerHTML = `
-    <h1>Analytics</h1>
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
-      <select id="anAcc" style="width:auto;min-width:200px">
-        <option value="all" ${AN.scope === 'all' ? 'selected' : ''}>All accounts</option>
-        ${accs.map((a) => `<option value="${a.id}" ${a.id === AN.scope ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}
-      </select>
+    ${pageHead('Analytics', refreshBtn('anRefresh', AN.loading))}
+    <div class="toolbar">
+      ${accs.length ? `<select id="anAcc" aria-label="Account">${accountOptions(accs, AN.scope, true)}</select>` : ''}
       ${catHtml}
-      <button class="btn" id="anRefresh" ${AN.loading ? 'disabled' : ''}>${AN.loading ? 'Loading…' : 'Refresh'}</button>
-      ${!AN.fresh ? '<span class="hint" style="margin:0;color:var(--red)">Couldn\'t reach Trade Me: showing saved sales</span>' : ''}
-      <div class="seg" id="anDays" style="margin-left:auto">${[[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year'], [0, 'All time']].map(([d, l]) => `<button data-d="${d}" class="${AN.days === d ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg push" id="anDays" aria-label="Period">${[[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year'], [0, 'All time']].map(([d, l]) => `<button data-d="${d}" class="${AN.days === d ? 'on' : ''}">${l}</button>`).join('')}</div>
     </div>
+    ${!AN.fresh && !AN.error ? `<div class="notice bad">${icon('alert')}<p>Couldn't reach Trade Me: showing saved sales</p></div>` : ''}
     ${
       AN.error
-        ? `<div class="empty" style="color:var(--red)">${esc(AN.error)}</div>`
+        ? loadFailed(AN.error)
         : !AN.sales
-          ? `<div class="empty">${accs.length ? '<div class="spinner" style="margin:auto"></div>' : 'Connect an account in Settings.'}</div>`
+          ? accs.length
+            ? UI.skelStats(4) + UI.skeleton(7)
+            : noAccounts()
           : `
-      <div class="sold-stats">
-        <div><span>Sold</span><b>${units}</b>${units !== sales.length ? `<small class="an-sub">in ${sales.length} sales</small>` : ""}</div>
-        <div><span>Buyers paid</span><b>${dollars(sum(sales, 'total'))}</b></div>
-        <div class="payout-stat"><span>Your payout</span><b>${dollars(sum(sales, 'net'))}</b><small class="an-sub">after fees${courier ? ' & courier' : ''}</small></div>
-        <div><span>Average sale</span><b>${sales.length ? dollars(sum(sales, 'subtotal') / units) : '—'}</b><small class="an-sub">payout ${sales.length ? dollars(sum(sales, 'net') / sales.length) : '—'} each</small></div>
+      <div class="stats stats--lead">
+        ${stat('Your payout', bigMoney(sum(sales, 'net')), `after fees${courier ? ' & courier' : ''}`)}
+        ${stat('Sold', units, units !== sales.length ? `in ${sales.length} sales` : '')}
+        ${stat('Buyers paid', bigMoney(sum(sales, 'total')))}
+        ${stat('Average sale', sales.length ? bigMoney(sum(sales, 'subtotal') / units) : '—', `payout ${sales.length ? dollars(sum(sales, 'net') / sales.length) : '—'} each`)}
       </div>
-      <div class="sold-stats">
-        <div><span>Time to sell</span><b>${anDays(median(ttls))}</b><small class="an-sub">median · average ${anDays(avg(ttls))}</small></div>
-        <div><span>Sold at first price</span><b>${anPct(sales.length ? fullPrice.length / sales.filter((s) => s.firstPrice).length : null)}</b><small class="an-sub">${fullPrice.length} of ${sales.filter((s) => s.firstPrice).length}</small></div>
-        <div><span>Price drop before selling</span><b>${anPct(avg(sales.map((s) => s.drop).filter((x) => x != null)))}</b><small class="an-sub">${dropped.length ? `${dropped.length} dropped, by ${anPct(avg(dropped.map((s) => s.drop)))} on average` : 'none dropped'}</small></div>
-        <div><span>Sell-through</span><b>${anPct(sellThrough)}</b><small class="an-sub">${listedRoots.size ? `of ${listedRoots.size} listed through the app` : 'nothing listed through the app'}</small></div>
+      <div class="stats stats--next">
+        ${stat('Time to sell', anDays(median(ttls)), `median · average ${anDays(avg(ttls))}`)}
+        ${stat('Sold at first price', anPct(sales.length ? fullPrice.length / withFirst : null), `${fullPrice.length} of ${withFirst}`)}
+        ${stat('Price drop before selling', anPct(avg(sales.map((s) => s.drop).filter((x) => x != null))), dropped.length ? `${dropped.length} dropped, by ${anPct(avg(dropped.map((s) => s.drop)))} on average` : 'none dropped')}
+        ${stat('Sell-through', anPct(sellThrough), listedRoots.size ? `of ${listedRoots.size} listed through the app` : 'nothing listed through the app')}
       </div>
 
       <div class="an-grid">
         <div class="card an-card">
           <h2>Payout per ${byDay ? 'day' : 'week'}</h2>
-          <div class="an-bars">${bins
-            .map((b) => `<div class="an-bar" title="${fmtDay(b.t)}${byDay ? '' : ` – ${fmtDay(b.t + step - DAY)}`}: ${b.n} sold · ${dollars(b.net)}"><i style="height:${(b.net / maxNet) * 100}%"></i></div>`)
+          <div class="an-top"><span>${dollars(maxNet > 1 ? maxNet : 0)}</span></div>
+          <div class="an-bars" role="img" aria-label="Payout per ${byDay ? 'day' : 'week'}: ${dollars(sum(bins, 'net'))} from ${sum(bins, 'n')} sold">${bins
+            .map((b) => `<div class="an-bar" data-tip-fast title="${fmtDay(b.t)}${byDay ? '' : ` – ${fmtDay(b.t + step - DAY)}`}: ${b.n} sold · ${dollars(b.net)}"><i style="height:${(b.net / maxNet) * 100}%"></i></div>`)
             .join('')}</div>
           <div class="an-axis"><span>${fmtDay(bins[0].t)}</span><span>today</span></div>
         </div>
@@ -4787,61 +4885,61 @@ function renderAnalytics() {
       ${showAcc ? groupTable('By account', group((s) => s.nickname)) : ''}
       ${groupTable('By category', group((s) => s.category))}
 
-      <div class="card an-card">
-        <h2>Sales <span class="an-h2-note">${sales.length}</span></h2>
+      <section class="section">
+        <div class="section__head"><h2>Sales</h2><span class="section__note">${sales.length}</span></div>
         ${
           sales.length
-            ? `<div class="an-sales">
-                <div class="an-srow an-head"><span></span><span>Listing</span><span>First listed</span><span>Sold</span><span>Time to sell</span><span>Price</span><span>Drops</span><span>Payout</span></div>
+            ? `<div class="tbl tbl--an">
+                <div class="trow trow--head"><span></span><span>Listing</span><span>First listed</span><span>Sold</span><span>Time to sell</span><span class="r">Price</span><span class="r">Drops</span><span class="r">Payout</span></div>
                 ${sales
                   .slice(0, 200)
                   .map(
-                    (s) => `<div class="an-srow">
-                      ${s.picture ? `<img src="${esc(s.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                      <span class="rl-title"><b>${esc(s.title)}</b><a href="#" data-url="${esc(s.url)}">#${s.listingId}${showAcc ? ` · ${esc(s.nickname)}` : ''}${s.qty > 1 ? ` · ${s.qty} sold` : ''}${s.offer ? ' · offer' : ''}</a></span>
-                      <span class="rl-muted" title="${s.viaApp ? 'Listed through Tagline' : 'Not listed through Tagline: its Trade Me start date'}">${when(s.firstAt)}${s.viaApp ? '' : ' <i class="pay-tag" style="opacity:.6">TM</i>'}</span>
-                      <span class="rl-muted">${when(s.soldDate)}</span>
-                      <span>${anDays(s.ttl)}${s.relists ? ` <small class="rl-muted" title="Relisted ${s.relists}×">↻${s.relists}</small>` : ''}</span>
-                      <span>${s.firstPrice && Math.abs(s.firstPrice - s.unit) > 0.005 ? `<s class="rl-muted">${dollars(s.firstPrice)}</s> ` : ''}${dollars(s.unit)}</span>
-                      <span class="${s.drops ? 'lm-err' : 'rl-muted'}">${s.drops || '—'}</span>
-                      <span>${dollars(s.net)}</span>
+                    (s) => `<div class="trow">
+                      ${thumb(s.picture)}
+                      <span class="t-title"><b title="${esc(s.title)}">${esc(s.title)}</b><span class="t-meta"><a href="#" data-url="${esc(s.url)}">#${s.listingId}${showAcc ? ` · ${esc(s.nickname)}` : ''}${s.qty > 1 ? ` · ${s.qty} sold` : ''}${s.offer ? ' · offer' : ''}</a></span></span>
+                      <span class="muted" title="${s.viaApp ? 'Listed through Tagline' : 'Not listed through Tagline: its Trade Me start date'}">${when(s.firstAt)}${s.viaApp ? '' : ' <i class="pay-tag">TM</i>'}</span>
+                      <span class="muted">${when(s.soldDate)}</span>
+                      <span class="num">${anDays(s.ttl)}${s.relists ? relisted(s.relists) : ''}</span>
+                      <span class="r t-two"><span>${dollars(s.unit)}</span>${s.firstPrice && Math.abs(s.firstPrice - s.unit) > 0.005 ? `<small><s title="First price">${dollars(s.firstPrice)}</s></small>` : ''}</span>
+                      <span class="r num ${s.drops ? 'lm-err' : 'muted'}">${s.drops || '—'}</span>
+                      <span class="r num payout-num">${dollars(s.net)}</span>
                     </div>`,
                   )
                   .join('')}
               </div>`
-            : `<div class="empty">No sales ${AN.days ? `in the last ${AN.days} days` : 'yet'}.</div>`
+            : UI.empty(`No sales ${AN.days ? `in the last ${AN.days} days` : 'yet'}`, '', { icon: 'dollar' })
         }
-      </div>
+      </section>
 
       ${
         live.length
-          ? `<div class="card an-card">
-              <h2>Slowest live listings <span class="an-h2-note">${live.length} live · average age ${anDays(avg(live.map((i) => i.age).filter((x) => x != null)))}</span></h2>
-              <div class="an-sales">
-                <div class="an-srow an-live an-head"><span></span><span>Listing</span><span>First listed</span><span>Age</span><span>Price</span><span>Drops</span><span>Views</span><span>Watching</span></div>
+          ? `<section class="section">
+              <div class="section__head"><h2>Slowest live listings</h2><span class="section__note">${live.length} live · average age ${anDays(avg(live.map((i) => i.age).filter((x) => x != null)))}</span></div>
+              <div class="tbl tbl--slow">
+                <div class="trow trow--head"><span></span><span>Listing</span><span>First listed</span><span>Age</span><span class="r">Price</span><span class="r">Drops</span><span class="r">Views</span><span class="r">Watching</span></div>
                 ${live
                   .slice(0, 15)
                   .map(
-                    (i) => `<div class="an-srow an-live">
-                      ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                      <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}${showAcc ? ` · ${esc(i.nickname)}` : ''}</a></span>
-                      <span class="rl-muted">${when(i.firstAt)}${i.viaApp ? '' : ' <i class="pay-tag" style="opacity:.6">TM</i>'}</span>
-                      <span>${anDays(i.age)}${i.relists ? ` <small class="rl-muted">↻${i.relists}</small>` : ''}</span>
-                      <span>${i.firstPrice && Math.abs(i.firstPrice - i.price) > 0.005 ? `<s class="rl-muted">${dollars(i.firstPrice)}</s> ` : ''}${dollars(i.price)}</span>
-                      <span class="${i.drops ? 'lm-err' : 'rl-muted'}">${i.drops || '—'}</span>
-                      <span>${i.views ?? 0}</span>
-                      <span>${i.watchers ?? 0}</span>
+                    (i) => `<div class="trow">
+                      ${thumb(i.picture)}
+                      <span class="t-title"><b title="${esc(i.title)}">${esc(i.title)}</b><span class="t-meta"><a href="#" data-url="${esc(i.url)}">#${i.listingId}${showAcc ? ` · ${esc(i.nickname)}` : ''}</a></span></span>
+                      <span class="muted">${when(i.firstAt)}${i.viaApp ? '' : ' <i class="pay-tag">TM</i>'}</span>
+                      <span class="num">${anDays(i.age)}${i.relists ? relisted(i.relists) : ''}</span>
+                      <span class="r t-two"><span>${dollars(i.price)}</span>${i.firstPrice && Math.abs(i.firstPrice - i.price) > 0.005 ? `<small><s title="First price">${dollars(i.firstPrice)}</s></small>` : ''}</span>
+                      <span class="r num ${i.drops ? 'lm-err' : 'muted'}">${i.drops || '—'}</span>
+                      <span class="r num">${i.views ?? 0}</span>
+                      <span class="r num">${i.watchers ?? 0}</span>
                     </div>`,
                   )
                   .join('')}
               </div>
-            </div>`
+            </section>`
           : ''
       }
-      <p class="hint">Trade Me only shares the last 45 days of sales; Tagline keeps every sale it sees on this computer, so longer periods fill in over time. "First listed" and price drops come from History, so they're most complete for items listed through Tagline.</p>`
+      <p class="hint after">Trade Me only shares the last 45 days of sales; Tagline keeps every sale it sees on this computer, so longer periods fill in over time. "First listed" and price drops come from History, so they're most complete for items listed through Tagline.</p>`
     }`;
 
-  $('#anAcc').onchange = (e) => ((AN.scope = e.target.value), loadAnalytics());
+  if ($('#anAcc')) $('#anAcc').onchange = (e) => ((AN.scope = e.target.value), loadAnalytics());
   bindCat(renderAnalytics);
   $('#anRefresh').onclick = loadAnalytics;
   $$('#anDays button').forEach((b) => (b.onclick = () => ((AN.days = +b.dataset.d), renderAnalytics())));
@@ -4870,28 +4968,28 @@ async function renderHistory() {
     .map((h) => {
       const a = H_ACTIONS[h.action] || { label: h.action, tone: '' };
       const d = day(h.at);
-      const head = d !== lastDay ? `<div class="h-day">${d}</div>` : '';
+      const head = d !== lastDay ? `<h2 class="h-day">${d}</h2>` : '';
       lastDay = d;
       const isAccount = h.action.startsWith('account-');
-      return `${head}<div class="item h-row">
-        ${isAccount ? '<span class="rl-noimg"></span>' : h.thumb ? `<img src="${esc(h.thumb)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-        <div class="grow">
+      return `${head}<div class="trow h-row">
+        ${isAccount ? `<span class="rl-noimg">${icon('user', 18, 1.7)}</span>` : thumb(h.thumb)}
+        <span class="t-title">
           <b>${isAccount ? esc(h.accountNickname) : esc(h.title || `Listing #${h.listingId}`)}</b>
-          <small>${[what(h), !isAccount && h.listingId ? `#${h.listingId}` : '', !isAccount ? esc(h.accountNickname) : '', h.env === 'sandbox' ? 'sandbox' : ''].filter(Boolean).join(' · ')}</small>
-        </div>
-        <span class="h-tag ${a.tone}">${esc(a.label)}</span>
-        <span class="h-time">${time(h.at)}</span>
-        ${h.url && !isAccount ? `<button class="btn small" data-url="${esc(h.url)}">Open</button>` : '<span class="h-open-gap"></span>'}
+          <span class="t-meta"><span>${[what(h), !isAccount && h.listingId ? `#${h.listingId}` : '', !isAccount ? esc(h.accountNickname) : '', h.env === 'sandbox' ? 'sandbox' : ''].filter(Boolean).join(' · ')}</span></span>
+        </span>
+        <span><span class="h-tag ${a.tone && `tone-${a.tone}`}">${esc(a.label)}</span></span>
+        <span class="r muted num">${time(h.at)}</span>
+        ${h.url && !isAccount ? `<button class="btn small ghost" data-url="${esc(h.url)}">${icon('external')}Open</button>` : '<span></span>'}
       </div>`;
     })
     .join('');
   view.innerHTML = `
-    <h1>History</h1>
-    <div class="h-bar">
-      <div class="seg" id="hFilter">${H_FILTERS.map(([k, l]) => `<button data-f="${k}" class="${H.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <input id="hSearch" placeholder="Search title, SKU, listing #" value="${esc(H.q)}" spellcheck="false" />
+    ${pageHead('History')}
+    <div class="toolbar">
+      ${searchBox('hSearch', H.q, 'Search title, SKU, listing #')}
     </div>
-    <div class="list">${list || `<div class="empty">${all.length ? 'Nothing matches.' : 'Nothing yet. Listings, price changes, withdrawals, relists and more show up here.'}</div>`}</div>`;
+    <div class="toolbar"><div class="seg wrap-seg" id="hFilter" aria-label="Show">${H_FILTERS.map(([k, l]) => `<button data-f="${k}" class="${H.filter === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    ${list ? `<div class="tbl tbl--history">${list}</div>` : all.length ? UI.empty('Nothing matches', '', { icon: 'search' }) : UI.empty('Nothing yet', 'Listings, price changes, withdrawals, relists and more show up here.', { icon: 'history' })}`;
   $$('#hFilter button').forEach((b) => (b.onclick = () => ((H.filter = b.dataset.f), renderHistory())));
   const search = $('#hSearch');
   search.oninput = debounce(() => {
@@ -4922,7 +5020,7 @@ const flush = debounce(async () => {
     renderNav();
     toast('Saved');
   } catch (err) {
-    toast(err.message);
+    toastError(err.message);
   }
 }, 400);
 
@@ -4946,16 +5044,16 @@ const gmStatusText = (g) => {
   const counts = `Past 7 days: ${g.week || 0} sent, ${g.weekSkipped || 0} skipped${g.weekFailed ? `, ${g.weekFailed} failed` : ''}.`;
   const lines = (g.log || []).slice(0, 5).map((e) => {
     const what = e.ok ? 'sent' : e.pending ? 'sending' : e.unsure ? "may have sent: check Gmail's Sent folder" : e.skipped ? `skipped (${esc(e.reason)})` : `failed${e.error ? `: ${esc(e.error)}` : ''}`;
-    return `<div style="margin-top:2px">${gmWhen(e.at)} · ${esc(e.title || 'Sale')} · ${what}</div>`;
+    return `<div>${gmWhen(e.at)} · ${esc(e.title || 'Sale')} · ${what}</div>`;
   });
-  return `${last ? `Last sent: ${esc(last.title)} at ${gmWhen(last.at)}` : 'Nothing sent yet.'}<br>${counts}${lines.length ? `<div style="margin-top:8px">${lines.join('')}</div>` : ''}`;
+  return `${last ? `Last sent: ${esc(last.title)} at ${gmWhen(last.at)}` : 'Nothing sent yet.'}<br>${counts}${lines.length ? `<div class="log">${lines.join('')}</div>` : ''}`;
 };
 // One Trade Me account row: connect, or the sending address with test and disconnect. Sandbox accounts never send.
 // Same row look as the Accounts card: avatar, name with a sub-line, buttons on the right.
 function gmailAccountHtml(a) {
   const L = a.env === 'production' ? S.gmail?.accounts?.[a.id] : null;
   const sub = a.env !== 'production' ? 'Sandbox: no emails' : L ? `Sends from ${esc(L.email)}` : 'Not connected';
-  const badge = L ? ' <span class="badge">Connected</span>' : '';
+  const badge = L ? ' <span class="badge good">Connected</span>' : '';
   const buttons = a.env !== 'production' ? '' : L
     ? `<button class="btn small" data-gm-test="${a.id}">Send test</button><button class="btn small danger" data-gm-disconnect="${a.id}">Disconnect</button>`
     : `<button class="btn small" data-gm-connect="${a.id}">Connect Gmail</button>`;
@@ -4978,20 +5076,20 @@ function gmailMsgHtml(a, several) {
   // The summary's brand name is the nickname when none is set; show that as the placeholder, not a value.
   const nameVal = b.name && b.name !== a.nickname ? b.name : '';
   return `<div class="gm-msg-acc">
-    ${several ? `<p style="margin:14px 0 6px"><b>${esc(a.nickname)}</b></p>` : ''}
+    ${several ? `<h3>${esc(a.nickname)}</h3>` : ''}
     <label class="f">Subject <input data-gm-subject="${id}" maxlength="200" spellcheck="false" value="${esc(L.subject)}" /></label>
     <label class="f">Body <textarea data-gm-body="${id}" rows="8" spellcheck="false">${esc(L.body)}</textarea></label>
-    <p class="hint" style="margin:0 0 12px">Tokens: <code>{buyer}</code> <code>{item}</code> <code>{tracking}</code> <code>{trackingUrl}</code> <code>{courier}</code> <code>{pickup}</code> <code>{delivery}</code> <code>{seller}</code>. Tracking details and the Track button are added automatically.</p>
+    <p class="hint">Tokens: <code>{buyer}</code> <code>{item}</code> <code>{tracking}</code> <code>{trackingUrl}</code> <code>{courier}</code> <code>{pickup}</code> <code>{delivery}</code> <code>{seller}</code>. Tracking details and the Track button are added automatically.</p>
     <div class="gm-brand">
       <label class="f">Shop name <input data-gm-bname="${id}" maxlength="40" spellcheck="false" placeholder="${esc(a.nickname)}" value="${esc(nameVal)}" /></label>
       <label class="f">Brand colour <span class="gm-color"><input type="color" data-gm-bcolor="${id}" value="${esc(b.color)}" /><small>${esc(b.color)}</small></span></label>
       <label class="f">Background <span class="gm-color"><input type="color" data-gm-bbg="${id}" value="${esc(b.bg)}" /><small>${esc(b.bg)}</small></span></label>
     </div>
-    <div class="chips" style="margin:0 0 14px">
+    <div class="gm-lines">
       <button class="chip ${b.shop ? 'on' : ''}" data-gm-bshop="${id}">Shop more link</button>
-      <input class="gm-btext ${b.shop ? '' : 'hidden'}" data-gm-bshoptext="${id}" maxlength="160" spellcheck="false" placeholder="${esc(GM_TEXT_DEFAULTS.shopText)}" value="${esc(customText(b.shopText, GM_TEXT_DEFAULTS.shopText))}" />
+      <input aria-label="Shop more link wording" class="gm-btext ${b.shop ? '' : 'hidden'}" data-gm-bshoptext="${id}" maxlength="160" spellcheck="false" placeholder="${esc(GM_TEXT_DEFAULTS.shopText)}" value="${esc(customText(b.shopText, GM_TEXT_DEFAULTS.shopText))}" />
       <button class="chip ${b.feedback ? 'on' : ''}" data-gm-bfb="${id}">Feedback note</button>
-      <input class="gm-btext ${b.feedback ? '' : 'hidden'}" data-gm-bfbtext="${id}" maxlength="160" spellcheck="false" placeholder="${esc(GM_TEXT_DEFAULTS.feedbackText)}" value="${esc(customText(b.feedbackText, GM_TEXT_DEFAULTS.feedbackText))}" />
+      <input aria-label="Feedback note wording" class="gm-btext ${b.feedback ? '' : 'hidden'}" data-gm-bfbtext="${id}" maxlength="160" spellcheck="false" placeholder="${esc(GM_TEXT_DEFAULTS.feedbackText)}" value="${esc(customText(b.feedbackText, GM_TEXT_DEFAULTS.feedbackText))}" />
     </div>
     <iframe class="gm-frame" sandbox="" title="Email preview" data-gm-frame="${id}"></iframe>
   </div>`;
@@ -5004,13 +5102,13 @@ function gmailCardHtml() {
   const connected = accounts.filter((a) => a.env === 'production' && S.gmail?.accounts?.[a.id]);
   const msg = connected.length
     ? connected.map((a) => gmailMsgHtml(a, connected.length > 1)).join('')
-    : '<p class="hint" style="margin:0">Connect Gmail above to write the message.</p>';
+    : '<p class="hint">Connect Gmail above to write the message.</p>';
   return `
     <div class="card">
       <h2>Buyer emails</h2>
       <p class="hint">Email buyers their tracking from your Gmail.</p>
       <div class="list">${accounts.map(gmailAccountHtml).join('') || '<p class="hint">Add a Trade Me account first.</p>'}</div>
-      <label class="ai-auto"><input type="checkbox" id="gmAuto" ${g.auto ? 'checked' : ''} /> <span><b>Send automatically</b><small>Only for parcels NZ Post hasn't scanned yet, and only sales from after you switch it on. Production accounts only.</small></span></label>
+      <label class="switch-row"><span><b>Send automatically</b><small>Only for parcels NZ Post hasn't scanned yet, and only sales from after you switch it on. Production accounts only.</small></span><input type="checkbox" role="switch" id="gmAuto" ${g.auto ? 'checked' : ''}/></label>
       <div id="gmMsg" class="${g.auto ? '' : 'hidden'}">${msg}</div>
       <p class="hint" id="gmStatus">${gmStatusText(g)}</p>
     </div>`;
@@ -5021,19 +5119,19 @@ function renderSettings() {
   const fb = S.feedback || {};
   view.innerHTML = `
   <div class="settings">
-    <h1>Settings</h1>
+    ${pageHead('Settings')}
     <div class="tabs" id="setTabs">${SET_TABS.map(([k, l]) => `<button data-t="${k}" class="${k === SET_TAB ? 'on' : ''}">${l}</button>`).join('')}</div>
 
     <div class="card">
       <h2>Accounts</h2>
       <div class="list" id="accList"></div>
-      <div style="margin-top:12px"><button class="btn primary" id="login">Log in with Trade Me</button></div>
+      <div><button class="btn primary" id="login">Log in with Trade Me</button></div>
       <p class="hint">Opens Trade Me's login in a popup. Log in and click Allow. Add as many accounts as you like.</p>
     </div>
 
     <div class="card">
       <h2>Trade Me API</h2>
-      <div class="seg" id="envSeg" style="margin-bottom:14px"><button data-v="production">Production</button><button data-v="sandbox">Sandbox</button></div>
+      <div class="seg" id="envSeg" aria-label="Environment"><button data-v="production">Production</button><button data-v="sandbox">Sandbox</button></div>
       <div class="row">
         <label class="f">Consumer key <input id="ck" value="${esc(c.key)}" spellcheck="false" /></label>
         <label class="f">Consumer secret <input id="cs" type="password" placeholder="${c.hasSecret ? '•••••••• saved' : 'paste secret'}" /></label>
@@ -5047,29 +5145,29 @@ function renderSettings() {
 
     <div class="card">
       <h2>Product lookup (Trace)</h2>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="flow">
         <button class="btn ${S.trace.viaLogin ? 'small' : 'primary'}" id="traceLogin">${S.trace.viaLogin ? 'Change login' : 'Log in to Trace'}</button>
         <button class="btn small" id="traceTest" ${S.trace.hasToken ? '' : 'disabled'}>Test</button>
         ${S.trace.hasToken ? `<button class="btn small danger" id="traceClear">${S.trace.viaLogin ? 'Log out' : 'Remove'}</button>` : ''}
-        <span class="hint" id="traceStatus" style="margin:0">${
+        <span class="hint" id="traceStatus" role="status">${
           S.trace.viaLogin ? `Logged in as ${esc(S.trace.email)}. Renews itself when it expires.` : S.trace.hasToken ? 'Pasted token saved. It stops working when it expires.' : 'Not connected. Without Trace, add photos yourself on each listing.'
         }</span>
       </div>
       <p class="hint">Looks up the SKU on Trace for the product name, colour and photo. Your Trace email and password are saved encrypted on this computer only.</p>
-      <details class="extras" style="margin-top:6px">
+      <details class="extras">
         <summary>Paste a token instead</summary>
-        <label class="f" style="margin-top:10px">Bearer token <input id="traceToken" type="password" spellcheck="false" placeholder="${S.trace.hasToken && !S.trace.viaLogin ? '•••••••• saved — paste to replace' : 'Paste the Bearer token'}" /></label>
+        <div><label class="f">Bearer token <input id="traceToken" type="password" spellcheck="false" placeholder="${S.trace.hasToken && !S.trace.viaLogin ? '•••••••• saved — paste to replace' : 'Paste the Bearer token'}" /></label></div>
       </details>
     </div>
 
     <div class="card">
       <h2>Your costs</h2>
       <div class="row">
-        <label class="f" style="max-width:260px">Courier cost per parcel ($) <input id="courierCost" type="number" min="0" step="0.01" value="${S.courierCost ?? ''}" placeholder="e.g. 5.23" /></label>
+        <label class="f short"><span>Courier cost per parcel</span>${UI.field(`id="courierCost" type="number" min="0" step="0.01" value="${S.courierCost ?? ''}" placeholder="e.g. 5.23"`, { pre: '$' })}</label>
       </div>
       <p class="hint">What you pay to send a parcel. It comes off your payout on New listing and on Sold (not for pickups or cash).</p>
-      <div class="row" style="margin-top:12px">
-        <label class="f" style="max-width:260px">US$1 in NZ$ <input id="gRate" type="number" min="0.5" max="5" step="0.01" value="${G().usdNzd}" /></label>
+      <div class="row">
+        <label class="f short"><span>US$1 in NZ$</span>${UI.field(`id="gRate" type="number" min="0.5" max="5" step="0.01" value="${G().usdNzd}"`, { pre: 'NZ$' })}</label>
       </div>
       <p class="hint">Exchange rate for showing AI costs (billed by OpenAI in US$) in NZ$.</p>
     </div>
@@ -5077,22 +5175,22 @@ function renderSettings() {
     <div class="card">
       <h2>Startup</h2>
       <div class="row">
-        <label class="f" style="max-width:260px">Open Tagline on <select id="gStart">${[['new', 'New listing'], ['live', 'Live'], ['relist', 'Relist'], ['sold', 'Sold'], ['marketplace', 'Marketplace'], ['questions', 'Questions'], ['analytics', 'Analytics'], ['history', 'History']]
+        <label class="f short">Open Tagline on <select id="gStart">${[['new', 'New listing'], ['live', 'Live'], ['relist', 'Relist'], ['sold', 'Sold'], ['marketplace', 'Marketplace'], ['questions', 'Questions'], ['analytics', 'Analytics'], ['history', 'History']]
           .map(([v, l]) => `<option value="${v}" ${G().startTab === v ? 'selected' : ''}>${l}</option>`)
           .join('')}</select></label>
       </div>
-      <label class="ai-auto"><input type="checkbox" id="gLogin" ${G().startOnLogin ? 'checked' : ''} /> <span><b>Start Tagline when you log in to your computer</b><small>So sale and question alerts keep coming without you opening it. Only works in the installed app.</small></span></label>
-      <label class="ai-auto"><input type="checkbox" id="gUpd" ${G().checkUpdates ? 'checked' : ''} /> <span><b>Check for updates when Tagline opens</b><small>Tells you when a new version is out. Nothing installs until you click it under Updates.</small></span></label>
+      <label class="switch-row"><span><b>Start Tagline when you log in to your computer</b><small>So sale and question alerts keep coming without you opening it. Only works in the installed app.</small></span><input type="checkbox" role="switch" id="gLogin" ${G().startOnLogin ? 'checked' : ''}/></label>
+      <label class="switch-row"><span><b>Check for updates when Tagline opens</b><small>Tells you when a new version is out. Nothing installs until you click it under Updates.</small></span><input type="checkbox" role="switch" id="gUpd" ${G().checkUpdates ? 'checked' : ''}/></label>
     </div>
 
     <div class="card">
       <h2>Desktop notifications</h2>
-      <div class="chips" id="gNotify" style="margin:0 0 12px">
+      <div class="chips" id="gNotify">
         ${[['sales', 'New sales'], ['questions', 'New questions']].map(([k, l]) => `<button class="chip ${G().notify?.[k] ? 'on' : ''}" data-n="${k}">${l}</button>`).join('')}
       </div>
       <div class="row">
-        <label class="f" style="max-width:260px">Check every (minutes) <input id="gPoll" type="number" min="1" max="60" step="1" value="${G().pollMins}" /></label>
-        <label class="f" style="max-width:260px">Auto refresh every (minutes) <input id="gRefresh" type="number" min="1" max="60" step="1" value="${G().refreshMins}" /></label>
+        <label class="f short"><span>Check every (minutes)</span>${UI.field(`id="gPoll" type="number" min="1" max="60" step="1" value="${G().pollMins}"`, { suf: 'min', step: true })}</label>
+        <label class="f short"><span>Auto refresh every (minutes)</span>${UI.field(`id="gRefresh" type="number" min="1" max="60" step="1" value="${G().refreshMins}"`, { suf: 'min', step: true })}</label>
       </div>
       <p class="hint">A Windows / Mac notification while Tagline is open; click it to jump to Sold or Questions. The same check sends Discord messages. Ones from before you switched it on aren't shown.</p>
     </div>
@@ -5100,10 +5198,10 @@ function renderSettings() {
     <div class="card">
       <h2>Lowest match</h2>
       <div class="row">
-        <label class="f">Fade results after (days) <input id="gLmOld" type="number" min="1" max="60" step="1" value="${G().lowestOldDays}" /></label>
-        <label class="f">Forget results after (days) <input id="gLmKeep" type="number" min="1" max="365" step="1" value="${G().lowestKeepDays}" /></label>
+        <label class="f"><span>Fade results after (days)</span>${UI.field(`id="gLmOld" type="number" min="1" max="60" step="1" value="${G().lowestOldDays}"`, { suf: 'days', step: true })}</label>
+        <label class="f"><span>Forget results after (days)</span>${UI.field(`id="gLmKeep" type="number" min="1" max="365" step="1" value="${G().lowestKeepDays}"`, { suf: 'days', step: true })}</label>
       </div>
-      <p class="hint">🔎 Lowest results on Live show how long ago they were checked and fade once they're old, so you know to re-check before pricing off them. Whenever Live loads, Tagline also checks the cheapest match is still for sale: if it sold or was withdrawn, the next cheapest takes over (free, no AI).</p>
+      <p class="hint">Lowest match results on Live show how long ago they were checked and fade once they're old, so you know to re-check before pricing off them. Whenever Live loads, Tagline also checks the cheapest match is still for sale: if it sold or was withdrawn, the next cheapest takes over (free, no AI).</p>
     </div>
 
     <div class="card">
@@ -5111,21 +5209,21 @@ function renderSettings() {
       <div class="row">
         <label class="f">Printer <select id="lPrinter"><option value="">None (preview instead)</option></select></label>
       </div>
-      <div class="row" style="margin-top:12px">
-        <label class="f" style="max-width:200px">Label width (mm) <input id="lWidth" type="number" min="20" max="150" step="1" value="${S.label.width}" /></label>
-        <label class="f" style="max-width:200px">Label length (mm) <input id="lLength" type="number" min="20" max="300" step="1" value="${S.label.length}" /></label>
+      <div class="row">
+        <label class="f short"><span>Label width (mm)</span>${UI.field(`id="lWidth" type="number" min="20" max="150" step="1" value="${S.label.width}"`, { suf: 'mm', step: true })}</label>
+        <label class="f short"><span>Label length (mm)</span>${UI.field(`id="lLength" type="number" min="20" max="300" step="1" value="${S.label.length}"`, { suf: 'mm', step: true })}</label>
       </div>
-      <label class="ai-auto"><input type="checkbox" id="lRotate" ${S.label.rotate ? 'checked' : ''} /> <span><b>Print sideways</b><small>Turns the label so the tracking number runs along the long side. Use it for 50 × 80 mm labels.</small></span></label>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <label class="switch-row"><span><b>Print sideways</b><small>Turns the label so the tracking number runs along the long side. Use it for 50 × 80 mm labels.</small></span><input type="checkbox" role="switch" id="lRotate" ${S.label.rotate ? 'checked' : ''}/></label>
+      <div class="flow">
         <button class="btn small" id="lTest">Print test label</button>
-        <span class="hint" id="lStatus" style="margin:0"></span>
+        <span class="hint" id="lStatus" role="status"></span>
       </div>
       <p class="hint">Any label printer installed on this computer. On a sold row, <b>⋯ → Print label</b> prints the courier label with the buyer's address. With no printer chosen you get a preview instead, and nothing is saved to disk.</p>
     </div>
 
     <div class="card">
       <h2>Backup</h2>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="flow">
         <button class="btn small" id="bkExport">Export backup…</button>
         <button class="btn small" id="bkImport">Restore from backup…</button>
         <button class="btn small" id="openData">Open data folder</button>
@@ -5144,20 +5242,20 @@ function renderSettings() {
       <div class="row">
         <label class="f">API key <input id="oaKey" type="password" spellcheck="false" autocomplete="off" placeholder="${S.openai?.hasKey ? '•••••••• saved — paste to replace' : 'sk-…'}" /></label>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="flow">
         <button class="btn small" id="oaTest" ${S.openai?.hasKey ? '' : 'disabled'}>Test</button>
         ${S.openai?.hasKey ? '<button class="btn small danger" id="oaClear">Remove</button>' : ''}
-        <span class="hint" id="oaStatus" style="margin:0">${S.openai?.hasKey ? 'Key saved (encrypted on this computer).' : 'Not connected.'}</span>
+        <span class="hint" id="oaStatus" role="status">${S.openai?.hasKey ? 'Key saved (encrypted on this computer).' : 'Not connected.'}</span>
       </div>
       <p class="hint">Used to make AI hero photos. Create a key at platform.openai.com → API keys. Each photo is billed to your OpenAI account.</p>
-      <div class="row" style="margin-top:12px">
+      <div class="row">
         <label class="f">Model <select id="aiModel"><option value="gpt-image-2.6-sunburst">GPT Image 2.6 Sunburst (most accurate)</option><option value="gpt-image-2.6-flare">GPT Image 2.6 Flare (faster)</option></select></label>
         <label class="f">Quality <select id="aiQuality"><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option></select></label>
       </div>
       <div id="aiCost" class="ai-cost"></div>
-      <label class="ai-auto"><input type="checkbox" id="aiAuto" ${S.ai?.autoApprove ? 'checked' : ''} /> <span><b>Auto-approve AI photos</b><small>Skip the review: on New listing the photo goes straight in as the main photo; on Live it's saved to the listing on Trade Me as soon as it's ready.</small></span></label>
-      <label class="ai-auto"><input type="checkbox" id="aiAfterpay" ${S.ai?.afterpayLogo ? 'checked' : ''} /> <span><b>Add the Afterpay logo when the listing has Afterpay</b><small>Placed in the space above the product, centred. Added after the AI makes the photo, so the logo is always exact.</small></span></label>
-      <label class="f" style="margin-top:4px"><span>Prompt <a href="#" id="aiReset" style="float:right;font-weight:400">Reset to default</a></span><textarea id="aiPrompt" rows="12" spellcheck="false"></textarea></label>
+      <label class="switch-row"><span><b>Auto-approve AI photos</b><small>Skip the review: on New listing the photo goes straight in as the main photo; on Live it's saved to the listing on Trade Me as soon as it's ready.</small></span><input type="checkbox" role="switch" id="aiAuto" ${S.ai?.autoApprove ? 'checked' : ''}/></label>
+      <label class="switch-row"><span><b>Add the Afterpay logo when the listing has Afterpay</b><small>Placed in the space above the product, centred. Added after the AI makes the photo, so the logo is always exact.</small></span><input type="checkbox" role="switch" id="aiAfterpay" ${S.ai?.afterpayLogo ? 'checked' : ''}/></label>
+      <label class="f"><span>Prompt</span><a href="#" id="aiReset" class="counter">Reset to default</a><textarea id="aiPrompt" rows="12" spellcheck="false"></textarea></label>
       <p class="hint">Image 1 is the section's reference photo (Defaults → section → AI photo), Image 2 is the listing's product photo. Placeholders: <code>{product}</code> (brand + name) <code>{brand}</code> <code>{name}</code> <code>{colour}</code> <code>{sku}</code> <code>{category}</code> (the section's item word, e.g. "trading card box") <code>{section}</code></p>
     </div>
 
@@ -5166,22 +5264,22 @@ function renderSettings() {
       <div class="row">
         <label class="f">Webhook URL <input id="dcUrl" type="password" spellcheck="false" placeholder="${S.discord?.hasUrl ? '•••••••• saved — paste to replace' : 'https://discord.com/api/webhooks/…'}" /></label>
       </div>
-      <div class="chips" id="dcEvents" style="margin:4px 0 12px">
+      <div class="chips" id="dcEvents">
         ${[['activity', 'Activity (listed, edits, price drops, withdrawals, relists)'], ['sales', 'New sales'], ['questions', 'New questions']]
           .map(([k, l]) => `<button class="chip ${S.discord?.events?.[k] !== false ? 'on' : ''}" data-dc="${k}">${l}</button>`)
           .join('')}
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="flow">
         <button class="btn small" id="dcTest" ${S.discord?.hasUrl ? '' : 'disabled'}>Send test</button>
         ${S.discord?.hasUrl ? '<button class="btn small danger" id="dcClear">Remove</button>' : ''}
-        <span class="hint" id="dcStatus" style="margin:0">${S.discord?.hasUrl ? 'Webhook saved.' : 'Not connected.'}</span>
+        <span class="hint" id="dcStatus" role="status">${S.discord?.hasUrl ? 'Webhook saved.' : 'Not connected.'}</span>
       </div>
       <p class="hint">In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. New sales and questions are checked every 3 minutes while the app is open; ones from before you connect aren't posted.</p>
     </div>
 
     <div class="card">
       <h2>Auto feedback</h2>
-      <label class="ai-auto"><input type="checkbox" id="fbAuto" ${fb.auto ? 'checked' : ''} /> <span><b>Leave positive feedback for buyers automatically</b><small>Posted under your name, so it's off until you switch it on. Once NZ Post shows the parcel delivered, Tagline leaves Positive feedback. Only production accounts, only sales with tracking, and only sales from after you switch it on. Sales without tracking: use Leave feedback on the Sold page.</small></span></label>
+      <label class="switch-row"><span><b>Leave positive feedback for buyers automatically</b><small>Posted under your name, so it's off until you switch it on. Once NZ Post shows the parcel delivered, Tagline leaves Positive feedback. Only production accounts, only sales with tracking, and only sales from after you switch it on. Sales without tracking: use Leave feedback on the Sold page.</small></span><input type="checkbox" role="switch" id="fbAuto" ${fb.auto ? 'checked' : ''}/></label>
       <div class="row">
         <label class="f">Style hint <input id="fbStyle" maxlength="200" spellcheck="false" value="${esc(fb.style || '')}" placeholder="e.g. friendly, mention fast payment" /></label>
       </div>
@@ -5190,10 +5288,10 @@ function renderSettings() {
 
     <div class="card">
       <h2>Updates</h2>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="flow">
         <button class="btn small" id="updCheck">Check for updates</button>
         <button class="btn small primary hidden" id="updGo"></button>
-        <span class="hint" id="updStatus" style="margin:0">Version <span id="appVer">…</span></span>
+        <span class="hint" id="updStatus" role="status">Version <span id="appVer">…</span></span>
       </div>
       <p class="hint">Checks GitHub for a newer release, downloads it and restarts the app to install it. Your accounts and settings are kept.</p>
     </div>
@@ -5224,12 +5322,12 @@ function renderSettings() {
         <div><span>AI photos</span><b>US$${photos.usd.toFixed(2)}</b><small>${photos.n} photo${photos.n === 1 ? '' : 's'}</small></div>
         <div><span>Lowest-match checks</span><b>US$${matches.usd.toFixed(2)}</b><small>${matches.n} check${matches.n === 1 ? '' : 's'}</small></div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
+      <div class="flow nowrap">
         <button class="btn small" id="spendReset" ${total ? '' : 'disabled'}>Reset</button>
-        <span class="hint" style="margin:0">Worked out from OpenAI's token counts at their published rates, counted from when Tagline started tracking. Your OpenAI dashboard has the exact bill.</span>
+        <span class="hint">Worked out from OpenAI's token counts at their published rates, counted from when Tagline started tracking. Your OpenAI dashboard has the exact bill.</span>
       </div>`;
     $('#spendReset').onclick = async () => {
-      if (!confirm('Reset the AI spend totals to $0? (Per-photo cost averages reset too.)')) return;
+      if (!(await ask({ title: 'Reset the AI spend totals to $0?', body: 'Per-photo cost averages reset too.', ok: 'Reset' }))) return;
       S = await api.updateSettings({ aiMatchUsage: { n: 0, usd: 0 }, aiUsageReset: true });
       renderSpend();
       renderAiCost?.();
@@ -5313,7 +5411,7 @@ function renderSettings() {
     }
   };
   $('#bkImport').onclick = async () => {
-    if (!confirm("Restore from a backup?\n\nYour sections, templates and settings are replaced with the backup's, and its history is added to yours. API keys, logins and accounts on this computer are kept.")) return;
+    if (!(await ask({ title: 'Restore from a backup?', body: "Your sections, templates and settings are replaced with the backup's, and its history is added to yours. API keys, logins and accounts on this computer are kept.", ok: 'Choose backup…' }))) return;
     try {
       const r = await api.backupImport();
       if (!r) return;
@@ -5329,7 +5427,7 @@ function renderSettings() {
   $('#clearHist').onclick = async () => {
     const n = (S.history || []).length;
     if (!n) return toast('History is already empty');
-    if (!confirm(`Delete all ${n} History entries? This can't be undone (export a backup first if you might want them).`)) return;
+    if (!(await ask({ title: `Delete all ${n} History entries?`, body: "This can't be undone. Export a backup first if you might want them.", ok: 'Clear history', danger: true }))) return;
     S = await api.clearHistory();
     toast('History cleared');
   };
@@ -5362,7 +5460,7 @@ function renderSettings() {
       const on = q === $('#aiQuality').value;
       return `<div class="${on ? 'on' : ''}"><span>${label}</span><b>US$${v.toFixed(2)}</b><small>≈ NZ$${nzd(v).toFixed(2)} · ${avg != null ? `your average of ${u.n}` : 'estimate'}</small></div>`;
     });
-    $('#aiCost').innerHTML = `<p class="hint" style="margin:0 0 6px">Approx. cost per photo with ${model.endsWith('flare') ? 'Flare' : 'Sunburst'} (both bill at the same token rates; Flare is faster, not cheaper):</p><div class="ai-cost-row">${rows.join('')}</div>`;
+    $('#aiCost').innerHTML = `<p class="hint">Approx. cost per photo with ${model.endsWith('flare') ? 'Flare' : 'Sunburst'} (both bill at the same token rates; Flare is faster, not cheaper):</p><div class="ai-cost-row">${rows.join('')}</div>`;
   };
   renderAiCost();
   $('#aiAuto').onchange = async (e) => (S = await api.updateSettings({ ai: { autoApprove: e.target.checked } }));
@@ -5454,19 +5552,19 @@ function renderSettings() {
       renderSettings();
       toast(`Gmail connected: ${S.gmail?.accounts?.[b.dataset.gmConnect]?.email || ''}`);
     } catch (err) {
-      toast(err.message);
+      toastError(err.message);
       b.disabled = false;
       b.textContent = 'Connect Gmail';
     }
   }));
   $$('[data-gm-disconnect]').forEach((b) => (b.onclick = async () => {
-    if (!confirm('Disconnect this Gmail? Buyer emails for this Trade Me account stop until you connect again.')) return;
+    if (!(await ask({ title: 'Disconnect this Gmail?', body: 'Buyer emails for this Trade Me account stop until you connect again.', ok: 'Disconnect', danger: true }))) return;
     try {
       S = await api.gmailDisconnect(b.dataset.gmDisconnect);
       renderSettings();
       toast('Gmail disconnected');
     } catch (err) {
-      toast(err.message);
+      toastError(err.message);
     }
   }));
   $$('[data-gm-test]').forEach((b) => (b.onclick = async () => {
@@ -5477,7 +5575,7 @@ function renderSettings() {
       const r = await api.gmailTest(b.dataset.gmTest);
       toast(`Test sent to ${r.to}`);
     } catch (err) {
-      toast(err.message);
+      toastError(err.message);
     }
     b.disabled = false;
     b.textContent = label;
@@ -5510,7 +5608,7 @@ function renderSettings() {
           S = await api.updateSettings({ gmail: { templates: { [id]: { subject: $(`[data-gm-subject="${id}"]`).value, body: $(`[data-gm-body="${id}"]`).value } }, brands: { [id]: gmBrandOf(id) } } });
           gmPreview(id);
         } catch (err) {
-          toast(err.message);
+          toastError(err.message);
         }
       }, 250);
     }
@@ -5611,7 +5709,7 @@ function renderSettings() {
           ${a.id === S.defaultAccountId ? '' : `<button class="btn small" data-def="${a.id}">Make default</button>`}
           <button class="btn small danger" data-del="${a.id}">Remove</button></div>`,
         )
-        .join('') || '<div class="empty">No accounts connected.</div>';
+        .join('') || '<p class="hint">No accounts connected.</p>';
     // Balances load in the background; each row fills in when its call returns.
     accs.forEach((a) =>
       api
@@ -5650,7 +5748,7 @@ function renderSettings() {
       renderNav();
       accList();
     } catch (err) {
-      toast(err.message);
+      toastError(err.message);
     } finally {
       btn.disabled = false;
       btn.textContent = 'Log in with Trade Me';
@@ -5694,7 +5792,7 @@ function traceLoginModal() {
     <p class="hint modal-sub">The same email and password you use to log in to Trace.</p>
     <label class="f">Email <input id="tlEmail" type="email" spellcheck="false" autocomplete="username" value="${esc(S.trace.email || '')}" /></label>
     <label class="f">Password <input id="tlPass" type="password" autocomplete="current-password" placeholder="${saved ? '•••••••• saved — leave blank to keep' : ''}" /></label>
-    <p class="hint" id="tlMsg" style="color:var(--red);margin:0"></p>
+    <p class="hint err-text" id="tlMsg" role="alert"></p>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Log in</button></div>`);
   const go = $('#go', card);
   $('#cancel', card).onclick = closeModal;
@@ -5734,13 +5832,8 @@ function renderDefaults() {
   const own = !!S.accountProfiles?.[defAcc]?.length;
   view.innerHTML = `
     <div class="settings">
-      <div class="page-head">
-        <div>
-          <h1>Listing defaults</h1>
-        </div>
-        ${accs.length ? `<label class="acct-pick"><span>Account</span><select id="defAccSel">${accs.map((a) => `<option value="${a.id}" ${a.id === defAcc ? 'selected' : ''}>${esc(a.nickname)}</option>`).join('')}</select></label>` : ''}
-      </div>
-      ${defAcc && !own ? `<p class="hint" style="margin:-12px 0 16px">${esc(accs.find((a) => a.id === defAcc)?.nickname)} is using the shared defaults. Change anything and it gets its own copy.</p>` : ''}
+      ${pageHead('Listing defaults', accs.length ? `<div class="acct-pick"><span>Account</span><select id="defAccSel" aria-label="Account">${accountOptions(accs, defAcc)}</select></div>` : '')}
+      ${defAcc && !own ? `<div class="notice">${icon('info')}<p>${esc(accs.find((a) => a.id === defAcc)?.nickname)} is using the shared defaults. Change anything and it gets its own copy.</p></div>` : ''}
       <div id="sections"></div>
     </div>`;
   $('#defAccSel')?.addEventListener('change', (e) => {
@@ -5807,7 +5900,7 @@ async function loadSecCosts(p) {
       ? `<b>${money(r.total)} per listing</b><span>${r.items.map((i) => `${esc(i.label)} ${money(i.amount)}`).join(' · ')}.${success}</span>`
       : `<b>Free to list</b><span>None of these defaults cost anything up front.${success}</span>`;
   } catch (err) {
-    if (seq === secCostSeq) box.innerHTML = `<span style="color:var(--red)">${esc(err.message)}</span>`;
+    if (seq === secCostSeq) box.innerHTML = `<span class="err-text">${esc(err.message)}</span>`;
   }
 }
 const secCostsSoon = debounce((p) => loadSecCosts(p), 700);
@@ -5833,16 +5926,16 @@ function renderSections() {
   };
   const box = $('#sections');
   box.innerHTML = `
-    <div class="card">
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px">
-        <div class="seg wrap-seg" id="secSeg">${profiles
+    <div class="toolbar">
+        <div class="seg wrap-seg" id="secSeg" aria-label="Listing section">${profiles
           .map(
             (x) =>
-              `<button data-s="${esc(x.id)}" class="sec-chip ${x.id === p.id ? 'on' : ''}"><span class="sec-name">${esc(x.name)}</span>${profiles.length > 1 ? `<i class="sec-x" data-del="${esc(x.id)}" title="Delete this section">×</i>` : ''}</button>`,
+              `<button data-s="${esc(x.id)}" class="sec-chip ${x.id === p.id ? 'on' : ''}"><span class="sec-name">${esc(x.name)}</span>${profiles.length > 1 ? `<i class="sec-x" data-del="${esc(x.id)}" title="Delete this section">${icon('x', 13, 2.4)}</i>` : ''}</button>`,
           )
           .join('')}</div>
-        <button class="btn small" id="addSec">＋ Add section</button>
-      </div>
+        <button class="btn small" id="addSec">${icon('plus')}Add section</button>
+    </div>
+    <div class="card">
       <div class="tabs" id="subTabs">
         ${[['general', 'General'], ['templates', 'Templates'], ['shipping', 'Shipping'], ['payment', 'Payment'], ['ai', 'AI photo']].map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('')}
       </div>
@@ -5858,29 +5951,29 @@ function renderSections() {
         <label class="f">Condition <select id="cond"><option value="1">Brand new</option><option value="0">Used</option></select></label>
         <label class="f">Pickup <select id="pickup"><option value="1">Allow pickup</option><option value="2">Must pick up</option><option value="3">No pickups</option></select></label>
         <label class="f">Offers <select id="offers"><option value="0">No offers</option><option value="1">Allow offers</option></select></label>
-        <label class="f" id="qtyWrap">Quantity <input id="qty" type="number" min="1" max="1000" step="1" value="${Math.max(1, +p.quantity || 1)}" /></label>
+        <label class="f" id="qtyWrap"><span>Quantity</span>${UI.field(`id="qty" type="number" min="1" max="1000" step="1" value="${Math.max(1, +p.quantity || 1)}"`, { step: true })}</label>
       </div>
-      <p class="hint" id="qtyHint" style="margin:-4px 0 12px"></p>
+      <p class="hint" id="qtyHint"></p>
         <div id="setCat"></div>
         <details class="extras" id="secExtras" ${p.extras.promotionId > 1 || p.extras.customEnd || p.extras.subtitle ? 'open' : ''}>
           <summary>Extras <span id="secExtrasSum"></span></summary>
           <div id="secExtrasBody"></div>
         </details>
-        ${profiles.length > 1 ? `<div style="margin-top:18px"><button class="btn small danger" id="delSec">Delete "${esc(p.name)}" section</button></div>` : ''}
+        ${profiles.length > 1 ? `<div><button class="btn small danger" id="delSec">${icon('trash')}Delete "${esc(p.name)}" section</button></div>` : ''}
       </div>
 
       <div data-panel="ai">
         <div class="ai-ref">
-          <div class="ai-ref-img" id="aiRefImg">${p.aiRef ? '<div class="spinner"></div>' : '<span>No reference photo</span>'}</div>
+          <div class="ai-ref-img" id="aiRefImg">${p.aiRef ? '<div class="spinner"></div>' : `<span>${icon('image', 26, 1.5)}No reference photo</span>`}</div>
           <div class="ai-ref-side">
-            <p class="hint" style="margin:0 0 4px"><b>Your setup photo.</b> Take one real photo of an item where you'd shoot it.</p>
-            <p class="hint" style="margin:0 0 14px">AI photos swap the listing's product into this scene, keeping the same background and lighting.</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <p class="hint"><b>Your setup photo.</b> Take one real photo of an item where you'd shoot it.</p>
+            <p class="hint">AI photos swap the listing's product into this scene, keeping the same background and lighting.</p>
+            <div class="flow">
               <button class="btn small primary" id="aiRefPick">${p.aiRef ? 'Replace photo' : 'Add reference photo'}</button>
               ${p.aiRef ? '<button class="btn small danger" id="aiRefRm">Remove</button>' : ''}
             </div>
             <input type="file" id="aiRefFile" accept="image/jpeg,image/png,image/webp" hidden />
-            <label class="f" style="margin-top:14px">What kind of item is it? (optional) <input id="aiCat" value="${esc(p.aiCategory || '')}" placeholder="${esc(String(p.category?.path || '').split('›').pop().trim().toLowerCase() || 'e.g. trading card box')}" /></label>
+            <label class="f">What kind of item is it? (optional) <input id="aiCat" value="${esc(p.aiCategory || '')}" placeholder="${esc(String(p.category?.path || '').split('›').pop().trim().toLowerCase() || 'e.g. trading card box')}" /></label>
             <p class="hint">A couple of words telling the AI what it's placing, e.g. "trading card box" or "pair of sneakers". Leave blank to use the category name shown. Fills <code>{category}</code> in the prompt (Settings → AI photos).</p>
           </div>
         </div>
@@ -5894,10 +5987,10 @@ function renderSections() {
       </div>
 
       <div data-panel="shipping">
-        <div id="ship"></div>
-        <button class="btn small" id="addShip">＋ Add option</button>
-        <div style="margin-top:20px">
-          <label class="f" style="margin-bottom:8px">When someone buys more than one</label>
+        <div id="ship" class="ship-list"></div>
+        <div><button class="btn small" id="addShip">${icon('plus')}Add option</button></div>
+        <div class="f">
+          <span>When someone buys more than one</span>
           <div class="seg" id="shipPerSeg">
             <button data-v="order" class="${p.shipPer !== 'item' ? 'on' : ''}">Charge shipping once per order</button>
             <button data-v="item" class="${p.shipPer === 'item' ? 'on' : ''}">Charge per item</button>
@@ -5907,15 +6000,15 @@ function renderSections() {
       </div>
 
       <div data-panel="templates">
-        <label class="f" style="margin-bottom:12px">Title <input id="tTitle" value="${esc(p.titleTemplate)}" /></label>
-        <label class="f" style="margin-bottom:12px">Description <textarea id="tDesc" rows="8">${esc(p.descriptionTemplate)}</textarea></label>
+        <label class="f">Title <input id="tTitle" value="${esc(p.titleTemplate)}" /></label>
+        <label class="f">Description <textarea id="tDesc" rows="8">${esc(p.descriptionTemplate)}</textarea></label>
         <div class="row">
           <label class="f">Afterpay text (title) <input id="tAfterpay" value="${esc(p.afterpayText ?? 'AfterPay Available')}" placeholder="[AfterPay Available]" /></label>
           <label class="f">Afterpay text (description) <input id="tAfterpayDesc" value="${esc(p.afterpayDescText ?? 'AfterPay Available')}" placeholder="AfterPay Available" /></label>
         </div>
         <p class="hint">Placeholders: <code>{brand}</code> <code>{name}</code> <code>{sku}</code> <code>{size}</code> <code>{eu}</code> <code>{colour}</code> <code>{condition}</code> <code>{afterpay}</code> (shows the matching Afterpay text above exactly as typed, only when Afterpay is on)</p>
         <p class="hint">Shipping: <code>{shippingName1}</code> <code>{shippingValue1}</code>, <code>{shippingName2}</code> <code>{shippingValue2}</code>… numbered in the order of your options under Shipping (e.g. "Nationwide courier" and "$8").</p>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn ghost" id="tFromListings">Fill from my listings</button><button class="btn" id="tPreview">Preview</button></div>
+        <div class="flow end"><button class="btn" id="tFromListings">Fill from my listings</button><button class="btn" id="tPreview">${icon('eye')}Preview</button></div>
       </div>
     </div>`;
 
@@ -6020,7 +6113,7 @@ function renderSections() {
       save();
       renderSections();
     } catch (err) {
-      toast(err.message);
+      toastError(err.message);
     }
   };
   $('#aiRefRm')?.addEventListener('click', () => {
@@ -6059,13 +6152,7 @@ function renderSections() {
   };
 
   const renderShip = () => {
-    $('#ship').innerHTML = p.shipping
-      .map(
-        (s, i) => `<div class="ship-row"><input data-i="${i}" data-k="method" value="${esc(s.method)}" placeholder="Method e.g. Nationwide courier"/>
-        <input data-i="${i}" data-k="price" type="number" step="0.01" value="${esc(s.price)}" placeholder="$"/>
-        <button class="btn small danger" data-rm="${i}">×</button></div>`,
-      )
-      .join('');
+    $('#ship').innerHTML = shipRows(p.shipping);
     $$('#ship input').forEach((el) => (el.oninput = () => ((p.shipping[el.dataset.i][el.dataset.k] = el.value), save())));
     $$('#ship [data-rm]').forEach((b) => (b.onclick = () => (p.shipping.splice(+b.dataset.rm, 1), renderShip(), save())));
   };
@@ -6088,6 +6175,37 @@ document.addEventListener('click', (e) => {
   if (g) (e.preventDefault(), F && (editProfileId = F.profileId), g.dataset.subtab && (subTab = g.dataset.subtab), go(g.dataset.goto));
 });
 $('#modal').addEventListener('click', (e) => e.target.id === 'modal' && !$('#go:disabled') && closeModal());
+
+$('#modalClose').innerHTML = icon('x', 18);
+// Same as Cancel, but never while something is being sent.
+$('#modalClose').onclick = () => !$('#modalCard #cancel:disabled') && closeModal();
+$$('#nav [data-icon]').forEach((b) => b.insertAdjacentHTML('afterbegin', icon(b.dataset.icon, 18, 1.9)));
+
+/* ---------- quick menu (⌘K / Ctrl+K) ---------- */
+const MOD_KEY = /Mac/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
+$('#cmdBtn').innerHTML = `${icon('search')}<span>Search</span><kbd>${MOD_KEY}</kbd>`;
+function openCommands() {
+  const page = (label, ic, v, words = '') => ({ label, group: 'Go to', icon: ic, words, run: () => go(v) });
+  const set = (label, tab, words = '') => ({ label, group: 'Settings', icon: 'settings', words, run: () => ((SET_TAB = tab), go('settings'), jumpToCard(label)) });
+  const def = (label, sub) => ({ label: `Defaults: ${label}`, group: 'Defaults', icon: 'sliders', words: 'section template', run: () => ((subTab = sub), go('defaults')) });
+  UI.commands([
+    page('New listing', 'plus', 'new', 'sell list'), page('Live', 'tag', 'live', 'selling current'), page('Relist', 'repeat', 'relist', 'unsold withdrawn archived'), page('Sold', 'dollar', 'sold', 'sales orders courier tracking'),
+    page('Questions', 'question', 'questions', 'answers buyers'), page('Marketplace', 'store', 'marketplace', 'facebook'), page('Analytics', 'chart', 'analytics', 'stats'), page('History', 'history', 'history', 'activity log'),
+    page('Defaults', 'sliders', 'defaults', 'sections templates'), page('Settings', 'settings', 'settings'),
+    { label: 'Import a listing', group: 'Do', icon: 'download', words: 'copy link number', run: () => (go('new'), importListingDialog()) },
+    { label: 'Book a courier', group: 'Do', icon: 'truck', words: 'shipping parcel', run: () => bookCourierGeneral('all') },
+    def('General', 'general'), def('Templates', 'templates'), def('Shipping', 'shipping'), def('Payment', 'payment'), def('AI photo', 'ai'),
+    ...Object.entries(SET_CARDS).flatMap(([tab, cards]) => cards.map((c) => set(c, tab, SET_TABS.find(([k]) => k === tab)[1]))),
+  ]);
+}
+// Scrolls Settings to the card with this heading.
+const jumpToCard = (name) => setTimeout(() => $$('.settings > .card h2').find((h) => h.textContent.trim().startsWith(name))?.closest('.card').scrollIntoView({ block: 'start', behavior: 'smooth' }), 60);
+$('#cmdBtn').onclick = openCommands;
+document.addEventListener('keydown', (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'k' || !$('#modal').classList.contains('hidden') || $('.viewer')) return;
+  e.preventDefault();
+  openCommands();
+});
 
 (async () => {
   S = await api.getSettings();

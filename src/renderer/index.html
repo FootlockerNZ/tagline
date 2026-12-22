@@ -5,27 +5,42 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://*.trademe.co.nz https://*.facebook.com" />
   <title>Tagline</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="screens.css" />
   <link rel="icon" href="logo.svg" />
 </head>
 <body>
-  <aside class="nav">
+  <aside class="side">
     <div class="brand"><img class="logo" src="logo.svg" alt="" /><div><b>Tagline</b><small id="envTag"></small></div></div>
-    <button data-view="new" class="active"><span>＋</span>New listing</button>
-    <button data-view="live"><span>●</span>Live</button>
-    <button data-view="relist"><span>↻</span>Relist</button>
-    <button data-view="sold"><span>$</span>Sold</button>
-    <button data-view="marketplace"><span>▣</span>Marketplace<i class="nav-badge" id="mpBadge" hidden></i></button>
-    <button data-view="questions"><span>?</span>Questions<i class="nav-badge" id="qBadge" hidden></i></button>
-    <button data-view="analytics"><span>↗</span>Analytics</button>
-    <button data-view="defaults"><span>◧</span>Defaults</button>
-    <button data-view="history"><span>☰</span>History</button>
-    <button data-view="settings"><span>⚙</span>Settings</button>
-    <button class="ai-tab" id="aiTab" hidden></button>
-    <div class="nav-foot" id="navAccount"></div>
+    <button type="button" class="search" id="cmdBtn" aria-label="Search and jump"></button>
+    <nav class="nav" id="nav" aria-label="Main">
+      <button data-view="new" data-icon="plus" class="active">New listing</button>
+      <button data-view="live" data-icon="tag">Live</button>
+      <button data-view="relist" data-icon="repeat">Relist</button>
+      <button data-view="sold" data-icon="dollar">Sold</button>
+      <button data-view="questions" data-icon="question">Questions<i class="nav-badge" id="qBadge" hidden></i></button>
+      <button data-view="marketplace" data-icon="store">Marketplace<i class="nav-badge" id="mpBadge" hidden></i></button>
+      <hr />
+      <button data-view="analytics" data-icon="chart">Analytics</button>
+      <button data-view="history" data-icon="history">History</button>
+      <hr />
+      <button data-view="defaults" data-icon="sliders">Defaults</button>
+      <button data-view="settings" data-icon="settings">Settings</button>
+    </nav>
+    <div class="side__foot">
+      <button type="button" class="ai-tab" id="aiTab" aria-expanded="false" hidden></button>
+      <div class="nav-foot" id="navAccount"></div>
+    </div>
   </aside>
   <main id="view"></main>
-  <div id="toast"></div>
-  <div id="modal" class="modal hidden"><div class="modal-card" id="modalCard"></div></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="modal" class="modal hidden">
+    <div class="dialog">
+      <button type="button" class="btn ghost small icon-btn modal-close" id="modalClose" aria-label="Close"></button>
+      <div class="modal-card" id="modalCard" role="dialog" aria-modal="true" tabindex="-1"></div>
+    </div>
+  </div>
+  <script src="icons.js"></script>
+  <script src="ui.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
