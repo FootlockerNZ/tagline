@@ -78,4 +78,12 @@ contextBridge.exposeInMainWorld('api', {
   clearHistory: () => call('history:clear'),
   onGoto: (fn) => ipcRenderer.on('goto', (_e, view) => fn(view)),
   onActivity: (fn) => ipcRenderer.on('activity', (_e, kinds) => fn(kinds)),
+  mpPrepare: (payload) => call('mp:prepare', payload),
+  mpPhotos: (payload) => call('mp:photos', payload),
+  mpOpenPhotos: (listingId) => call('mp:openPhotos', listingId),
+  mpRewrite: (payload) => call('mp:rewrite', payload),
+  mpPrompt: (payload) => call('mp:prompt', payload),
+  mpSet: (payload) => call('mp:set', payload),
+  mpRemove: (listingId) => call('mp:remove', listingId),
+  mpList: (accountIds) => call('mp:list', accountIds),
 });

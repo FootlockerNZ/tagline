@@ -133,16 +133,16 @@ function renderNav() {
 function go(v) {
   current = v;
   renderNav();
-  ({ new: renderNew, live: renderLive, relist: renderRelist, sold: renderSold, questions: renderQuestions, analytics: renderAnalytics, history: renderHistory, defaults: renderDefaults, settings: renderSettings })[v]();
+  ({ new: renderNew, live: renderLive, relist: renderRelist, sold: renderSold, marketplace: renderMarketplace, questions: renderQuestions, analytics: renderAnalytics, history: renderHistory, defaults: renderDefaults, settings: renderSettings })[v]();
   // A page whose data changed while you were elsewhere, or is older than the auto refresh, reloads on open.
   if (STALE.delete(v) || (POLLED.has(v) && Date.now() - (LOADED_AT[v] || 0) > refreshMs())) refreshView(v);
 }
 
 // Keeping list pages fresh. Pages already loaded keep showing their rows while they reload.
 const STALE = new Set();
-const LOADED = { live: () => LIVE.items, sold: () => SOLD.items, relist: () => R.items, questions: () => Q.data };
-const LOADERS = { live: () => loadLive(), sold: () => loadSold(), relist: () => loadRelist(), questions: () => loadQuestions() };
-const RENDERS = { live: () => renderLive(), sold: () => renderSold(), questions: () => renderQuestions() };
+const LOADED = { live: () => LIVE.items, sold: () => SOLD.items, relist: () => R.items, questions: () => Q.data, marketplace: () => MP.items || [] };
+const LOADERS = { live: () => loadLive(), sold: () => loadSold(), relist: () => loadRelist(), questions: () => loadQuestions(), marketplace: () => loadMarketplace() };
+const RENDERS = { live: () => renderLive(), sold: () => renderSold(), questions: () => renderQuestions(), marketplace: () => renderMarketplace() };
 const LOADED_AT = {}; // when each list page last loaded, for the auto refresh
 const refreshMs = () => (+G().refreshMins || 10) * 60000;
 function refreshView(v) {
@@ -194,6 +194,8 @@ setInterval(() => {
 // The main process found new sales or questions: reload the pages they change now.
 api.onActivity((kinds) => {
   if (kinds.includes('sales')) dataChanged('sold', 'live');
+  // A sale can mean an item to take down on Facebook: refresh the badge even if the page was never opened.
+  if (kinds.includes('sales') && MP.items?.length) loadMarketplace({ silent: true });
   if (kinds.includes('questions')) dataChanged('questions');
 });
 
@@ -2654,7 +2656,7 @@ function renderLive() {
                         (i) => `<div class="sold-row">
                           <input type="checkbox" data-sel="${i.listingId}" ${LIVE.selected.has(i.listingId) ? 'checked' : ''} ${LIVE.running ? 'disabled' : ''}/>
                           ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
-                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}${i.sku ? ' · ' + esc(i.sku) : ''}</a>${st(i.listingId)}</span>
+                          <span class="rl-title"><b>${esc(i.title)}</b><a href="#" data-url="${esc(i.url)}">#${i.listingId}${i.sku ? ' · ' + esc(i.sku) : ''}</a>${st(i.listingId)}${mpTag(i.listingId)}</span>
                           ${showAcc ? `<span class="rl-muted">${esc(i.nickname)}</span>` : ''}
                           <span>${fromApp.has(+i.listingId) ? '<i class="pay-tag">App</i>' : '<i class="pay-tag" style="opacity:.6">Trade Me</i>'}</span>
                           <span class="rl-num">${i.buyNow ? dollars(i.buyNow) : '—'}</span>
@@ -2915,7 +2917,7 @@ function liveMenu(btn, item) {
   m.className = 'row-menu';
   m.style.top = `${r.bottom + 4}px`;
   m.style.right = `${window.innerWidth - r.right}px`;
-  m.innerHTML = '<button data-a="edit">Edit listing</button><button data-a="copy">Sell similar</button><button data-a="photos">Edit photos</button><button data-a="ai">✨ AI hero photo</button><button data-a="open">Open on Trade Me</button><button data-a="withdraw" class="danger">Withdraw…</button>';
+  m.innerHTML = '<button data-a="edit">Edit listing</button><button data-a="copy">Sell similar</button><button data-a="photos">Edit photos</button><button data-a="ai">✨ AI hero photo</button><button data-a="open">Open on Trade Me</button><button data-a="mp">Post to Marketplace</button><button data-a="withdraw" class="danger">Withdraw…</button>';
   document.body.append(m);
   const close = () => (m.remove(), document.removeEventListener('click', close));
   setTimeout(() => document.addEventListener('click', close));
@@ -2924,6 +2926,7 @@ function liveMenu(btn, item) {
   m.querySelector('[data-a=copy]').onclick = () => (close(), importListing(String(item.listingId), item.accountId).catch((e) => toast(e.message)));
   m.querySelector('[data-a=ai]').onclick = () => (close(), editLivePhotos(item, { ai: true }));
   m.querySelector('[data-a=open]').onclick = () => (close(), api.openExternal(item.url));
+  m.querySelector('[data-a=mp]').onclick = () => (close(), postToMarketplace(item));
   m.querySelector('[data-a=withdraw]').onclick = () => (close(), withdrawListing(item));
 }
 
@@ -3283,17 +3286,19 @@ async function editLivePhotos(item, { ai = false } = {}) {
 }
 
 // Withdraw can't be undone, so it always asks first.
-function withdrawListing(item) {
+// opts.sold: open on "Sold elsewhere" with the sale price filled in (Marketplace's Sold on Facebook).
+function withdrawListing(item, { sold: soldNow = false, price = '' } = {}) {
   const card = modal(`
     <h3>Withdraw this listing?</h3>
     <div class="hero">${item.picture ? `<img src="${esc(item.picture)}" />` : ''}<div><b>${esc(item.title)}</b><br/><small style="color:var(--muted)">#${item.listingId} · ${esc(item.nickname)}</small></div></div>
-    <div class="seg" id="wdType" style="margin:0 0 16px"><button data-t="0" class="on">Didn't sell</button><button data-t="1">Sold elsewhere</button></div>
-    <label class="f" id="wdReasonWrap">Reason (optional)<input id="wdReason" maxlength="255" value="No longer selling" /></label>
-    <label class="f hidden" id="wdPriceWrap">Sale price $ (optional)<input id="wdPrice" type="number" min="0" step="0.01" /></label>
+    <div class="seg" id="wdType" style="margin:0 0 16px"><button data-t="0" class="${soldNow ? '' : 'on'}">Didn't sell</button><button data-t="1" class="${soldNow ? 'on' : ''}">Sold elsewhere</button></div>
+    <label class="f ${soldNow ? 'hidden' : ''}" id="wdReasonWrap">Reason (optional)<input id="wdReason" maxlength="255" value="No longer selling" /></label>
+    <label class="f ${soldNow ? '' : 'hidden'}" id="wdPriceWrap">Sale price $ (optional)<input id="wdPrice" type="number" min="0" step="0.01" value="${esc(price)}" /></label>
+    ${item.quantity > 1 ? `<p class="hint" style="color:var(--red)">${item.quantity} are listed. Withdrawing ends all of them.</p>` : ''}
     <p class="hint">It comes off Trade Me straight away. This can't be undone.</p>
     <p class="hint" id="wdMsg" style="color:var(--red)"></p>
     <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn danger" id="go">Withdraw listing</button></div>`);
-  let sold = false;
+  let sold = soldNow;
   $$('#wdType button', card).forEach(
     (b) =>
       (b.onclick = () => {
@@ -3313,7 +3318,7 @@ function withdrawListing(item) {
       toast('Listing withdrawn');
       LIVE.items = (LIVE.items || []).filter((i) => i.listingId !== item.listingId);
       if (current === 'live') renderLive();
-      dataChanged('live', 'relist', ...(sold ? ['sold'] : []));
+      dataChanged('live', 'relist', 'marketplace', ...(sold ? ['sold'] : []));
     } catch (err) {
       $('#wdMsg', card).textContent = err.message;
       $('#go', card).disabled = $('#cancel', card).disabled = false;
@@ -3395,6 +3400,383 @@ async function editListing(item) {
       $('#go', card).textContent = 'Save changes';
     }
   };
+}
+
+/* ---------- FACEBOOK MARKETPLACE ---------- */
+// Tagline prepares a Marketplace post (title, price, condition, description and photos). The seller posts it
+// with Muse, or by hand on Facebook's own page in the Facebook view. Tagline never runs scripts there or reads it.
+const MP = { items: null, errors: [], loading: false, error: '', view: 'items', posting: null };
+const MP_ACTIVE = ['take-down', 'withdraw', 'check']; // these need action; they count on the nav badge
+// Items needing action come first; muted ones (sold, taken down) last.
+const MP_ORDER = ['take-down', 'withdraw', 'check', 'prepared', 'posted', 'both', 'sold', 'removed'];
+const MP_STATE = {
+  'take-down': { label: 'Sold on Trade Me. Take it down on Facebook', tone: 'red' },
+  withdraw: { label: 'Sold on Facebook. Still on Trade Me', tone: 'red' },
+  check: { label: 'No longer live on Trade Me', tone: 'sand' },
+  prepared: { label: 'Not posted yet', tone: '' },
+  posted: { label: 'Posted. Trade Me not checked', tone: '' },
+  both: { label: 'On both sites', tone: 'green' },
+  sold: { label: 'Sold on Facebook', tone: '', muted: true },
+  removed: { label: 'Taken down from Facebook', tone: '', muted: true },
+};
+const MP_ACTIONS = {
+  prepared: [['cont', 'Continue'], ['posted', "I've posted it"], ['remove', 'Remove']],
+  posted: [['open', 'Open Facebook'], ['taken', 'Taken down']],
+  both: [['sold', 'Sold on Facebook'], ['taken', 'Taken down']],
+  'take-down': [['open', 'Open Facebook'], ['taken', 'Taken down']],
+  check: [['open', 'Open Facebook'], ['taken', 'Taken down']],
+  withdraw: [['withdraw', 'Withdraw from Trade Me']],
+  sold: [['remove', 'Remove']],
+  removed: [['remove', 'Remove']],
+};
+const MP_CONDITIONS = ['New', 'Used - Like New', 'Used - Good', 'Used - Fair'];
+const MP_FB_HOME = 'https://www.facebook.com/marketplace/create/item';
+const MP_FB_SELLING = 'https://www.facebook.com/marketplace/you/selling';
+const MP_MUSE = 'https://muse.ai/';
+const mpNick = (id) => S.accounts.find((a) => a.id === id)?.nickname || 'Account';
+const mpItem = (listingId) => S.marketplace?.items?.[String(listingId)] || null;
+// The small tag on a Live row whose Marketplace post is up.
+const mpTag = (listingId) => (mpItem(listingId)?.status === 'posted' ? ' <i class="pay-tag mp-tag">Facebook</i>' : '');
+// The entry saved for a listing: its account, plus the fields shown in Marketplace.
+const mpRecord = (listingId, item, v, extra) => ({ listingId, accountId: item.accountId, env: S.env, title: v.title, price: v.price, picture: item.picture || '', ...extra });
+const mpSavePhotos = (listingId, urls) => (urls.length ? api.mpPhotos({ listingId, photos: urls }) : Promise.resolve({ count: 0 }));
+
+function updateMpBadge() {
+  const n = (MP.items || []).filter((i) => MP_ACTIVE.includes(i.state)).length;
+  const b = $('#mpBadge');
+  b.hidden = !n;
+  b.textContent = n;
+}
+// Every Marketplace item for this environment's accounts, each with its state from Trade Me.
+async function loadMarketplace({ silent = false } = {}) {
+  const ids = envAccounts().map((a) => a.id);
+  if (!ids.length) return;
+  MP.loading = true;
+  MP.error = '';
+  if (!silent && current === 'marketplace') paint('marketplace');
+  try {
+    const r = await api.mpList(ids);
+    MP.items = r.items;
+    MP.errors = r.errors || [];
+    LOADED_AT.marketplace = Date.now();
+  } catch (err) {
+    MP.error = err.message;
+  }
+  MP.loading = false;
+  updateMpBadge();
+  if (current === 'marketplace') paint('marketplace');
+}
+const mpSorted = () => [...(MP.items || [])].sort((a, b) => MP_ORDER.indexOf(a.state) - MP_ORDER.indexOf(b.state) || (b.postedAt || '').localeCompare(a.postedAt || ''));
+
+function renderMarketplace() {
+  if (!envAccounts().length) {
+    view.innerHTML = '<h1>Marketplace</h1><div class="empty">Connect a Trade Me account in Settings first. Marketplace tracks the listings you post to Facebook.</div>';
+    return;
+  }
+  // The Facebook page stays put while it's up, so a re-render never reloads what the seller is filling in.
+  if (MP.view === 'facebook' && $('#mpFb')) return paintMpPosting();
+  if (MP.items === null && !MP.loading && !MP.error) loadMarketplace();
+  const fb = MP.view === 'facebook';
+  view.innerHTML = `
+    <h1>Marketplace</h1>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap">
+      <div class="seg" id="mpView"><button data-v="items" class="${fb ? '' : 'on'}">Items</button><button data-v="facebook" class="${fb ? 'on' : ''}">Facebook</button></div>
+      ${fb ? '' : `<button class="btn" id="mpRefresh" ${MP.loading ? 'disabled' : ''}>${MP.loading ? 'Loading…' : 'Refresh'}</button>`}
+    </div>
+    ${fb ? mpFbHtml() : mpItemsHtml()}`;
+  $$('#mpView button').forEach((b) => (b.onclick = () => ((MP.view = b.dataset.v), renderMarketplace())));
+  if (fb) return bindMpFb();
+  $('#mpRefresh').onclick = () => loadMarketplace();
+  $$('[data-mpa]', view).forEach((b) => (b.onclick = () => mpAction(b.dataset.mpa, +b.dataset.id)));
+}
+
+function mpItemsHtml() {
+  if (MP.items === null) return MP.error ? `<div class="empty" style="color:var(--red)">${esc(MP.error)}</div>` : '<div class="empty"><div class="spinner" style="margin:auto"></div></div>';
+  const errs = [...MP.errors.map((e) => `${mpNick(e.accountId)}: ${e.error}`), ...(MP.error ? [MP.error] : [])];
+  const banner = errs.length ? `<p class="hint" style="color:var(--red)">Couldn't check Trade Me, so Live and Sold may be out of date. ${errs.map(esc).join(' · ')}</p>` : '';
+  const rows = mpSorted();
+  if (!rows.length) return `${banner}<div class="empty">Nothing posted yet. On the Live page, use ⋯ on a listing and choose Post to Marketplace.</div>`;
+  return `${banner}<div class="rl-table sold-table mp-table">
+    <div class="sold-row rl-head"><span></span><span>Listing</span><span>Price</span><span>Status</span><span></span></div>
+    ${rows.map(mpRowHtml).join('')}
+  </div>`;
+}
+function mpRowHtml(i) {
+  const st = MP_STATE[i.state] || { label: i.state || '', tone: '' };
+  const acts = (MP_ACTIONS[i.state] || []).map(([a, l]) => `<button class="btn small ${a === 'remove' ? 'ghost' : ''}" data-mpa="${a}" data-id="${i.listingId}">${l}</button>`).join('');
+  return `<div class="sold-row ${st.muted ? 'mp-row-muted' : ''}">
+    ${i.picture ? `<img src="${esc(i.picture)}" alt=""/>` : '<span class="rl-noimg"></span>'}
+    <span class="rl-title"><b>${esc(i.title)}</b><small class="rl-muted">${esc(mpNick(i.accountId))} · #${i.listingId}</small></span>
+    <span class="rl-num">${dollars(i.price)}</span>
+    <span class="mp-state ${st.tone}">${esc(st.label)}</span>
+    <span class="mp-actions">${acts}</span>
+  </div>`;
+}
+
+// What each item button does. Anything that changes Trade Me goes through the existing dialogs.
+async function mpAction(a, id) {
+  const item = (MP.items || []).find((i) => i.listingId === id);
+  if (!item) return;
+  const at = new Date().toISOString();
+  try {
+    if (a === 'cont') return void postToMarketplace({ accountId: item.accountId, listingId: id, title: item.title, picture: item.picture, nickname: mpNick(item.accountId) });
+    if (a === 'open') return void api.openExternal(MP_FB_SELLING);
+    if (a === 'posted') {
+      await mpSave(id, { status: 'posted', postedAt: at });
+      return toast('Marked as posted');
+    }
+    if (a === 'taken') {
+      await mpSave(id, { status: 'removed', removedAt: at });
+      return toast('Marked as taken down on Facebook');
+    }
+    if (a === 'remove') {
+      await api.mpRemove(id);
+      if (S.marketplace?.items) delete S.marketplace.items[String(id)];
+      if (current === 'live') paint('live');
+      loadMarketplace({ silent: true });
+      return toast('Removed from Marketplace');
+    }
+    if (a === 'sold') return mpSoldFlow(item);
+    if (a === 'withdraw') {
+      const live = (LIVE.items || []).find((i) => i.listingId === id) || {};
+      return void withdrawListing({ ...live, accountId: item.accountId, listingId: id, title: item.title, picture: item.picture, nickname: mpNick(item.accountId), price: item.price }, { sold: true, price: item.salePrice || '' });
+    }
+  } catch (err) {
+    toast(err.message, 4000);
+  }
+}
+
+// Sold on Facebook: record the price, then Trade Me's withdraw dialog opens with "Sold elsewhere" chosen.
+function mpSoldFlow(item) {
+  const card = modal(`
+    <h3>Sold on Facebook?</h3>
+    <p class="hint">Next, withdraw it from Trade Me so it doesn't sell twice.</p>
+    <label class="f">Sale price $ (optional)<input id="mpSalePrice" type="number" min="0" step="0.01" value="${esc(item.salePrice || item.price || '')}" /></label>
+    <p class="hint" id="mpMsg" style="color:var(--red)"></p>
+    <div class="actions"><button class="btn ghost" id="cancel">Cancel</button><button class="btn primary" id="go">Continue</button></div>`);
+  $('#cancel', card).onclick = closeModal;
+  $('#go', card).onclick = async () => {
+    const price = +$('#mpSalePrice', card).value || 0;
+    $('#go', card).disabled = true;
+    try {
+      await mpSave(item.listingId, { status: 'sold', soldAt: new Date().toISOString(), ...(price ? { salePrice: price } : {}) });
+    } catch (err) {
+      $('#mpMsg', card).textContent = err.message;
+      $('#go', card).disabled = false;
+      return;
+    }
+    const live = (LIVE.items || []).find((i) => i.listingId === item.listingId) || {};
+    closeModal();
+    withdrawListing({ ...live, accountId: item.accountId, listingId: item.listingId, title: item.title, picture: item.picture, nickname: mpNick(item.accountId), price: item.price }, { sold: true, price: price || '' });
+  };
+}
+
+// Saves a Marketplace entry, then re-reads Trade Me so each state is current (not awaited: the dialogs don't wait for it).
+async function mpSave(listingId, patch) {
+  const item = await api.mpSet({ listingId: +listingId, patch });
+  S.marketplace = { footer: S.marketplace?.footer || '', items: { ...(S.marketplace?.items || {}), [String(listingId)]: item } };
+  if (current === 'live') paint('live');
+  loadMarketplace({ silent: true });
+  return item;
+}
+
+// The Post to Marketplace dialog: the prepared fields (editable, each with Copy), then the ways to post.
+async function postToMarketplace(item) {
+  modal(`<h3>Post to Marketplace</h3><div class="empty"><div class="spinner" style="margin:auto"></div></div>`);
+  let d;
+  try {
+    d = await api.mpPrepare({ accountId: item.accountId, listingId: item.listingId });
+  } catch (err) {
+    const card = modal(`<h3>Post to Marketplace</h3><p class="hint" style="color:var(--red)">${esc(err.message)}</p><div class="actions"><button class="btn ghost" id="cancel">Close</button></div>`);
+    $('#cancel', card).onclick = closeModal;
+    return;
+  }
+  const card = modal(`
+    <h3>Post to Marketplace</h3>
+    <div class="hero">${item.picture ? `<img src="${esc(item.picture)}" />` : ''}<div><b>${esc(item.title)}</b><br/><small style="color:var(--muted)">#${item.listingId} · ${esc(mpNick(item.accountId))}</small></div></div>
+    ${d.photos.length ? `<div class="mp-photos">${d.photos.slice(0, 10).map((u) => `<img src="${esc(u)}" alt="" />`).join('')}</div>` : '<p class="hint">This listing has no photos. Add some on Trade Me before posting.</p>'}
+    <div class="mp-fields">
+      <div class="mp-field"><label class="f">Title<input id="mpTitle" maxlength="100" value="${esc(d.title)}" /></label><button class="btn small ghost" data-copy="mpTitle">Copy</button></div>
+      <div class="mp-field"><label class="f">Price $<input id="mpPrice" type="number" min="0" step="1" value="${d.price}" /></label><button class="btn small ghost" data-copy="mpPrice">Copy</button></div>
+      <div class="mp-field"><label class="f">Condition<select id="mpCond">${MP_CONDITIONS.map((c) => `<option ${c === d.condition ? 'selected' : ''}>${c}</option>`).join('')}</select></label><button class="btn small ghost" data-copy="mpCond">Copy</button></div>
+      <div class="mp-field"><label class="f">Description<textarea id="mpDesc" rows="8">${esc(d.description)}</textarea></label><button class="btn small ghost" data-copy="mpDesc">Copy</button></div>
+    </div>
+    <p class="hint">Sell with Muse has Muse post it through your Facebook. Post it myself opens Facebook here, with these fields to copy.</p>
+    <p class="hint" id="mpMsg" style="color:var(--red)"></p>
+    <div class="actions">
+      <button class="btn ghost" id="cancel">Cancel</button>
+      ${d.hasKey ? '<button class="btn" id="mpRewrite">✨ Rewrite</button><button class="btn ghost hidden" id="mpUndo">Undo rewrite</button>' : ''}
+      <button class="btn" id="mpPosted">I've posted it</button>
+      <button class="btn" id="mpMe">Post it myself</button>
+      <button class="btn primary" id="mpMuse">Sell with Muse</button>
+    </div>`);
+  const v = () => ({ title: $('#mpTitle').value.trim(), price: Math.round(+$('#mpPrice').value) || 0, condition: $('#mpCond').value, description: $('#mpDesc').value.trim() });
+  // Runs one dialog action; a failure shows under the buttons and the dialog stays open.
+  const run = async (btn, fn) => {
+    btn.disabled = true;
+    $('#mpMsg', card).textContent = '';
+    try {
+      await fn();
+    } catch (err) {
+      $('#mpMsg', card).textContent = err.message;
+      btn.disabled = false;
+    }
+  };
+  $$('[data-copy]', card).forEach((b) => (b.onclick = () => copyText($('#' + b.dataset.copy).value)));
+  $('#cancel', card).onclick = closeModal;
+
+  if (d.hasKey) {
+    let before = null;
+    $('#mpRewrite', card).onclick = (e) =>
+      run(e.currentTarget, async () => {
+        const cur = v();
+        e.currentTarget.textContent = 'Rewriting…';
+        try {
+          const r = await api.mpRewrite(cur);
+          before = { title: cur.title, description: cur.description };
+          // The footer (pickup, payment) always stays under the description.
+          const footer = (S.marketplace?.footer || '').trim();
+          $('#mpTitle').value = r.title;
+          $('#mpDesc').value = footer && !r.description.includes(footer) ? `${r.description}\n\n${footer}` : r.description;
+          $('#mpUndo', card).classList.remove('hidden');
+        } finally {
+          e.currentTarget.textContent = '✨ Rewrite';
+          e.currentTarget.disabled = false;
+        }
+      });
+    $('#mpUndo', card).onclick = () => {
+      if (!before) return;
+      $('#mpTitle').value = before.title;
+      $('#mpDesc').value = before.description;
+      $('#mpUndo', card).classList.add('hidden');
+      before = null;
+    };
+  }
+
+  $('#mpPosted', card).onclick = (e) =>
+    run(e.currentTarget, async () => {
+      await mpSave(item.listingId, mpRecord(item.listingId, item, v(), { status: 'posted', postedAt: new Date().toISOString() }));
+      closeModal();
+      toast('Marked as posted on Facebook');
+    });
+  $('#mpMe', card).onclick = (e) =>
+    run(e.currentTarget, async () => {
+      const values = v();
+      await mpSavePhotos(item.listingId, d.photos);
+      await mpSave(item.listingId, mpRecord(item.listingId, item, values, { status: 'prepared', preparedAt: new Date().toISOString() }));
+      MP.view = 'facebook';
+      MP.posting = { listingId: item.listingId, accountId: item.accountId, picture: item.picture, ...values };
+      closeModal();
+      go('marketplace');
+    });
+  $('#mpMuse', card).onclick = (e) =>
+    run(e.currentTarget, async () => {
+      const values = v();
+      const saved = await mpSavePhotos(item.listingId, d.photos);
+      const prompt = await api.mpPrompt({ ...values, photoCount: saved.count });
+      await mpSave(item.listingId, mpRecord(item.listingId, item, values, { status: 'prepared', preparedAt: new Date().toISOString() }));
+      await api.mpOpenPhotos(item.listingId);
+      api.openExternal(MP_MUSE);
+      mpMuseSteps(item, values, prompt);
+    });
+}
+
+// After Sell with Muse: the steps, with the instruction in case the copy didn't take.
+function mpMuseSteps(item, values, prompt) {
+  const card = modal(`
+    <h3>Ready for Muse</h3>
+    <ol class="mp-steps">
+      <li>Muse has opened. Paste the instruction below into a chat and send it. It's copied already.</li>
+      <li>Attach the photos from the folder that just opened, in order.</li>
+      <li>Read the listing Muse shows you, then approve it there. Nothing goes live until you do.</li>
+    </ol>
+    <textarea class="mp-prompt" readonly>${esc(prompt)}</textarea>
+    <p class="hint">Keep Muse set to ask before it sends anything. Connect Messenger in Muse's Settings if you want it to help with buyers.</p>
+    <div class="actions"><button class="btn ghost" id="cancel">Close</button><button class="btn" id="mpCopyPrompt">Copy instruction</button><button class="btn primary" id="mpPosted">I've posted it</button></div>`);
+  $('#cancel', card).onclick = closeModal;
+  $('#mpCopyPrompt', card).onclick = () => copyText(prompt);
+  $('#mpPosted', card).onclick = async () => {
+    try {
+      await mpSave(item.listingId, mpRecord(item.listingId, item, values, { status: 'posted', postedAt: new Date().toISOString() }));
+      closeModal();
+      toast('Marked as posted on Facebook');
+    } catch (err) {
+      toast(err.message, 4000);
+    }
+  };
+  copyText(prompt, true);
+}
+
+function copyText(text, quiet = false) {
+  navigator.clipboard.writeText(String(text ?? '')).then(
+    () => !quiet && toast('Copied'),
+    () => toast("Couldn't copy. Select the text and copy it by hand.", 3500),
+  );
+}
+
+// The Facebook view: Facebook's own create page in a webview on its own partition (no preload, no scripts from us).
+function mpFbHtml() {
+  return `<div class="card" style="padding:16px">
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+      <p class="hint" style="margin:0;flex:1">Log in once. If Facebook won't let you log in here, use Open in browser.</p>
+      <button class="btn small" id="mpYours">Your listings</button>
+      <button class="btn small" id="mpReload">Reload</button>
+      <button class="btn small" id="mpOpen">Open in browser</button>
+    </div>
+    <div id="mpPanel"></div>
+    <webview id="mpFb" class="tm-view" src="${MP_FB_HOME}" partition="persist:facebook"></webview>
+  </div>`;
+}
+function bindMpFb() {
+  $('#mpYours').onclick = () => ($('#mpFb').src = MP_FB_SELLING);
+  $('#mpReload').onclick = () => $('#mpFb').reload();
+  $('#mpOpen').onclick = () => api.openExternal($('#mpFb').getURL?.() || MP_FB_HOME);
+  paintMpPosting();
+}
+// The posting panel beside the Facebook page: the fields to copy, the photo folder, and I've posted it.
+const mpCopyRow = (label, value, long = false) =>
+  `<div class="mp-copy"><span><small>${label}</small>${long ? `<pre class="mp-text">${esc(value)}</pre>` : `<b>${esc(value)}</b>`}</span><button class="btn small ghost" data-copytext="${esc(value)}">Copy</button></div>`;
+function paintMpPosting() {
+  const el = $('#mpPanel');
+  if (!el) return;
+  const p = MP.posting;
+  el.innerHTML = p
+    ? `<div class="mp-panel">
+        <div class="mp-panel-head"><b>Posting: ${esc(p.title)}</b><button class="btn small ghost" id="mpClosePost">Close</button></div>
+        <div class="mp-fields">
+          ${mpCopyRow('Title', p.title)}
+          ${mpCopyRow('Price', p.price)}
+          ${mpCopyRow('Condition', p.condition)}
+          ${mpCopyRow('Description', p.description, true)}
+        </div>
+        <div class="actions"><button class="btn" id="mpFolder">Open photo folder</button><button class="btn primary" id="mpDone">I've posted it</button></div>
+      </div>`
+    : '';
+  if (!p) return;
+  $('#mpClosePost').onclick = () => ((MP.posting = null), paintMpPosting());
+  $('#mpFolder').onclick = () => api.mpOpenPhotos(p.listingId).catch((e) => toast(e.message, 4000));
+  $('#mpDone').onclick = async () => {
+    try {
+      await mpSave(p.listingId, mpRecord(p.listingId, p, p, { status: 'posted', postedAt: new Date().toISOString() }));
+      MP.posting = null;
+      paintMpPosting();
+      toast('Marked as posted on Facebook');
+    } catch (err) {
+      toast(err.message, 4000);
+    }
+  };
+  el.querySelectorAll('[data-copytext]').forEach((b) => (b.onclick = () => copyText(b.dataset.copytext)));
+}
+
+// Settings → Integrations: the footer added under every Marketplace description.
+function mpCardHtml() {
+  return `
+    <div class="card">
+      <h2>Facebook Marketplace</h2>
+      <p class="hint">On Live, use ⋯ on a listing and choose Post to Marketplace. <b>Sell with Muse</b> copies a ready instruction and opens Muse, which posts it through your Facebook. <b>Post it myself</b> opens Facebook here with the fields to copy. Tagline keeps both sites in step, so an item comes down on the other once it sells.</p>
+      <label class="f">Added under every Marketplace description<textarea id="mpFooter" rows="3" maxlength="1000" placeholder="e.g. Pickup Mt Wellington, Auckland. Cash or bank transfer.">${esc(S.marketplace?.footer || '')}</textarea></label>
+      <p class="hint">Only the Marketplace copy gets this. Your Trade Me description stays as it is.</p>
+    </div>`;
 }
 
 /* ---------- SOLD ---------- */
@@ -4147,6 +4529,9 @@ const H_ACTIONS = {
   edited: { label: 'Edited', group: 'edited', tone: 'lav' },
   withdrawn: { label: 'Withdrawn', group: 'withdrawn', tone: 'red' },
   'sold-elsewhere': { label: 'Sold elsewhere', group: 'withdrawn', tone: 'sand' },
+  'mp-posted': { label: 'Posted on Marketplace', group: 'marketplace', tone: 'green' },
+  'mp-sold': { label: 'Sold on Facebook', group: 'marketplace', tone: 'sand' },
+  'mp-removed': { label: 'Taken down on Facebook', group: 'marketplace', tone: 'red' },
   relisted: { label: 'Relisted', group: 'relisted', tone: 'green' },
   'relist-failed': { label: 'Relist failed', group: 'relisted', tone: 'red' },
   archived: { label: 'Archived', group: 'archived', tone: '' },
@@ -4156,7 +4541,7 @@ const H_ACTIONS = {
   'account-added': { label: 'Account added', group: 'accounts', tone: '' },
   'account-removed': { label: 'Account removed', group: 'accounts', tone: 'red' },
 };
-const H_FILTERS = [['all', 'All'], ['listed', 'Listed'], ['price', 'Prices'], ['edited', 'Edits'], ['withdrawn', 'Withdrawn'], ['relisted', 'Relisted'], ['archived', 'Archived'], ['answered', 'Questions'], ['feedback', 'Feedback'], ['accounts', 'Accounts']];
+const H_FILTERS = [['all', 'All'], ['listed', 'Listed'], ['price', 'Prices'], ['edited', 'Edits'], ['withdrawn', 'Withdrawn'], ['relisted', 'Relisted'], ['archived', 'Archived'], ['answered', 'Questions'], ['feedback', 'Feedback'], ['marketplace', 'Marketplace'], ['accounts', 'Accounts']];
 const H = { filter: 'all', q: '' };
 /* ---------- ANALYTICS ---------- */
 // Sales and listing stats from three sources: History (when each item was first listed through the app,
@@ -4541,7 +4926,7 @@ const flush = debounce(async () => {
 }, 400);
 
 const SET_TABS = [['trademe', 'Trade Me'], ['ai', 'AI'], ['integrations', 'Integrations'], ['general', 'General']];
-const SET_CARDS = { trademe: ['Accounts', 'Trade Me API'], ai: ['Total AI spend', 'AI photos'], integrations: ['Buyer emails', 'Product lookup', 'Discord', 'Auto feedback'], general: ['Your costs', 'Startup', 'Desktop notifications', 'Lowest match', 'Label printer', 'Backup', 'Updates'] };
+const SET_CARDS = { trademe: ['Accounts', 'Trade Me API'], ai: ['Total AI spend', 'AI photos'], integrations: ['Buyer emails', 'Facebook Marketplace', 'Product lookup', 'Discord', 'Auto feedback'], general: ['Your costs', 'Startup', 'Desktop notifications', 'Lowest match', 'Label printer', 'Backup', 'Updates'] };
 const G_DEFAULTS = { startTab: 'new', startOnLogin: false, checkUpdates: true, notify: { sales: true, questions: true }, pollMins: 3, refreshMins: 10, usdNzd: 1.7, lowestOldDays: 3, lowestKeepDays: 30 };
 const G = () => ({ ...G_DEFAULTS, ...(S?.general || {}) });
 const nzd = (usd) => usd * (+G().usdNzd || 1.7);
@@ -4657,6 +5042,8 @@ function renderSettings() {
 
     ${gmailCardHtml()}
 
+    ${mpCardHtml()}
+
     <div class="card">
       <h2>Product lookup (Trace)</h2>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -4689,7 +5076,7 @@ function renderSettings() {
     <div class="card">
       <h2>Startup</h2>
       <div class="row">
-        <label class="f" style="max-width:260px">Open Tagline on <select id="gStart">${[['new', 'New listing'], ['live', 'Live'], ['relist', 'Relist'], ['sold', 'Sold'], ['questions', 'Questions'], ['analytics', 'Analytics'], ['history', 'History']]
+        <label class="f" style="max-width:260px">Open Tagline on <select id="gStart">${[['new', 'New listing'], ['live', 'Live'], ['relist', 'Relist'], ['sold', 'Sold'], ['marketplace', 'Marketplace'], ['questions', 'Questions'], ['analytics', 'Analytics'], ['history', 'History']]
           .map(([v, l]) => `<option value="${v}" ${G().startTab === v ? 'selected' : ''}>${l}</option>`)
           .join('')}</select></label>
       </div>
@@ -5047,6 +5434,9 @@ function renderSettings() {
   };
   $('#fbStyle').onchange = async (e) => {
     S = await api.updateSettings({ feedback: { style: e.target.value.trim() } });
+  };
+  $('#mpFooter').onchange = async (e) => {
+    S = await api.updateSettings({ marketplace: { footer: e.target.value } });
   };
 
   // Buyer emails. The auto switch shows or hides the message at once, then saves; connect, test and disconnect run the Gmail calls.
@@ -5702,6 +6092,8 @@ $('#modal').addEventListener('click', (e) => e.target.id === 'modal' && !$('#go:
   S = await api.getSettings();
   pruneLiveMatch();
   go(S.accounts.some((a) => a.env === S.env) ? G().startTab || 'new' : 'settings');
+  // The nav badge needs the Marketplace states, so check them once shortly after start (only if there are items).
+  if (Object.keys(S.marketplace?.items || {}).length) setTimeout(() => loadMarketplace({ silent: true }), 20000);
   restoreAiJobs(); // AI photos (and queued listings) waiting from last time
   api.onGoto((v) => go(v)); // clicked a desktop notification
   if (G().checkUpdates)

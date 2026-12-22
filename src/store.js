@@ -101,6 +101,9 @@ const DEFAULTS = {
   // accounts: Trade Me account id → its Gmail link { refreshToken (encrypted), email, subject, body, connectedAt }.
   // log: one entry per purchase, newest first.
   gmail: { auto: false, since: null, accounts: {}, log: [] },
+  // Facebook Marketplace. items: Trade Me listing id -> what was posted there (written only by
+  // marketplaceSet/marketplaceRemove/marketplaceMove). footer: added under every description.
+  marketplace: { footer: '', items: {} },
   // Courier label printing (sold row ⋯ → Print label). printer '' = none chosen: a preview opens instead.
   // width is across the roll, length along the feed (mm); rotate prints the content turned 90° so it runs along length.
   label: { printer: '', width: 50, length: 80, rotate: true },
@@ -293,6 +296,11 @@ function updateSettings(patch) {
     next.aiUsage = {};
     delete next.aiUsageReset;
   }
+  // Marketplace: the window may change the footer only. Items are written by the functions below.
+  next.marketplace = {
+    footer: patch.marketplace?.footer === undefined ? s.marketplace?.footer || '' : String(patch.marketplace.footer ?? '').slice(0, 1000),
+    items: s.marketplace?.items || {},
+  };
   // OpenAI key: '' clears it, undefined leaves it alone.
   const ok = patch.openai?.key;
   next.openai = { key: ok === undefined ? s.openai?.key || '' : ok ? enc(ok.trim()) : '' };
@@ -358,6 +366,37 @@ function gmailRecord(e) {
   const s = load();
   const log = [e, ...(s.gmail.log || []).filter((x) => String(x.purchaseId) !== String(e.purchaseId))].slice(0, 2000);
   save({ ...s, gmail: { ...s.gmail, log } });
+}
+
+// Facebook Marketplace items, keyed by Trade Me listing id. The merge can't delete keys, so these save whole.
+const MP_STATUS = ['prepared', 'posted', 'sold', 'removed'];
+const MP_FIELDS = ['listingId', 'accountId', 'env', 'title', 'price', 'picture', 'status', 'preparedAt', 'postedAt', 'soldAt', 'removedAt', 'salePrice'];
+function marketplaceSet(listingId, patch = {}) {
+  const s = load();
+  const id = String(listingId);
+  const clean = {};
+  for (const k of MP_FIELDS) if (patch[k] !== undefined) clean[k] = patch[k];
+  if (clean.status !== undefined && !MP_STATUS.includes(clean.status)) throw new Error(`Unknown Marketplace status: ${clean.status}`);
+  const prev = s.marketplace?.items?.[id] || {};
+  const items = { ...(s.marketplace?.items || {}), [id]: { ...prev, ...clean, listingId: +id } };
+  save({ ...s, marketplace: { footer: s.marketplace?.footer || '', items } });
+  return items[id];
+}
+function marketplaceRemove(listingId) {
+  const s = load();
+  const items = { ...(s.marketplace?.items || {}) };
+  delete items[String(listingId)];
+  save({ ...s, marketplace: { footer: s.marketplace?.footer || '', items } });
+}
+// After a Trade Me relist the listing has a new number: the entry follows it.
+function marketplaceMove(oldId, newId) {
+  const s = load();
+  const items = { ...(s.marketplace?.items || {}) };
+  const entry = items[String(oldId)];
+  if (!entry || !newId) return;
+  delete items[String(oldId)];
+  items[String(newId)] = { ...entry, listingId: +newId };
+  save({ ...s, marketplace: { footer: s.marketplace?.footer || '', items } });
 }
 
 const traceToken = () => dec(load().trace.token) || '';
@@ -432,6 +471,15 @@ function backup() {
   };
 }
 
+// Backup items re-pointed at this computer's account ids. Items whose account isn't here are left out.
+function marketplaceFromBackup(mp, idMap) {
+  const out = {};
+  for (const [id, it] of Object.entries(mp?.items || {})) {
+    const accountId = idMap[it?.accountId];
+    if (accountId) out[id] = { ...it, accountId };
+  }
+  return out;
+}
 // Restore a backup over this computer's settings. Keys, logins and connected accounts here are kept;
 // sections for an account are matched to the same Trade Me member logged in here. History is merged.
 function restore(b) {
@@ -468,9 +516,11 @@ function restore(b) {
       feedback: s.feedback,
       gmail: s.gmail,
       discord: { ...s.discord, events: r.discord?.events || s.discord.events },
+      // Items for accounts not logged in here are dropped; items already on this computer win.
+      marketplace: { footer: r.marketplace?.footer ?? s.marketplace?.footer ?? '', items: { ...marketplaceFromBackup(r.marketplace, idMap), ...(s.marketplace?.items || {}) } },
     }),
   );
   return { missing };
 }
 
-module.exports = { load, publicSettings, updateSettings, consumer, traceToken, traceLogin, addAccount, removeAccount, getAccount, addHistory, setArchived, isArchived, discordConfig, discordSeen, feedbackOk, feedbackRecord, openaiKey, gmailConfig, gmailAccount, gmailConnect, gmailDisconnect, gmailLog, gmailRecord, gmailBrand, GMAIL_TEMPLATE, GMAIL_BRAND_TEXT, clearHistory, backup, restore };
+module.exports = { load, publicSettings, updateSettings, consumer, traceToken, traceLogin, addAccount, removeAccount, getAccount, addHistory, setArchived, isArchived, discordConfig, discordSeen, feedbackOk, feedbackRecord, openaiKey, gmailConfig, gmailAccount, gmailConnect, gmailDisconnect, gmailLog, gmailRecord, gmailBrand, GMAIL_TEMPLATE, GMAIL_BRAND_TEXT, clearHistory, backup, restore, marketplaceSet, marketplaceRemove, marketplaceMove };

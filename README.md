@@ -110,6 +110,21 @@ There's nothing to create or paste. The Google connection is built into Tagline.
   Google credentials and Gmail connections, so add those again after restoring on another computer.
 - **Disconnect** removes the connection here and asks Google to revoke it.
 
+## Facebook Marketplace (optional)
+
+Put a live Trade Me listing on Facebook Marketplace and keep track of both sites. On **Live**, use ⋯ on a listing and choose **Post to Marketplace**. Tagline fills in the title, price, condition and description (Trade Me's Afterpay, Ping and Buy Now lines are dropped, and any footer you set in Settings → Integrations is added), and saves the photos to a folder.
+
+There are two ways to post:
+
+- **Sell with Muse.** Tagline copies a ready instruction, saves the photos and opens Muse. Paste the instruction, attach the photos from the folder, and approve the listing in Muse. Muse does the posting through your own Facebook connector.
+- **Post it myself.** Facebook's create-item page opens inside Tagline, with copy buttons for each field and the photo folder one click away. You press Publish.
+
+Tagline never posts, edits or reads messages on Facebook itself. Its Facebook view is Facebook's own page, with no scripts from Tagline in it, so log in there once (or use **Open in browser**). The **Marketplace** page lists each item with what it needs: an item that sold on Trade Me shows **Take it down on Facebook**, and one that sold on Facebook shows **Withdraw from Trade Me**. Each entry is only checked against Trade Me when the page loads, so the Live and Sold lists stay the source of truth.
+
+Photos are saved in Tagline's data folder under `marketplace-photos`, one folder per listing. Marketplace only needs the same Trade Me accounts you already use.
+
+Thanks to [marketplace-skill](https://github.com/maverickmaltin/marketplace-skill) (MIT) for the idea.
+
 ---
 
 ## Connecting Trace (optional)

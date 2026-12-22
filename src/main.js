@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Notification, session } = require('electron');
 const fs = require('fs');
 const path = require('path');
 // Keep settings/accounts in the same folder whether run from source or installed,
 // so switching to the installed app keeps your accounts.
-app.setPath('userData', path.join(app.getPath('appData'), 'trademe-lister'));
+// TAGLINE_DATA_DIR lets testing use a scratch folder instead of the real accounts.
+app.setPath('userData', process.env.TAGLINE_DATA_DIR || path.join(app.getPath('appData'), 'trademe-lister'));
 // One Tagline at a time. Two copies (say the installed app and one run from source) share these settings but
 // each keeps its own copy in memory, so both could email the same buyer. The lock lives in the settings
 // folder, so it covers both. A second copy just brings the first window forward and quits.
@@ -27,6 +28,7 @@ const gmail = require('./gmail');
 const mailer = require('./mailer');
 const aiphoto = require('./aiphoto');
 const titlematch = require('./titlematch');
+const marketplace = require('./marketplace');
 const { labelHtml } = require('./label');
 
 // Everything logged to History also goes to Discord (when a webhook is set and Activity is on).
@@ -56,7 +58,10 @@ function createWindow() {
     prefs.nodeIntegration = false;
     prefs.contextIsolation = true;
     prefs.sandbox = true;
-    if (!/^https:\/\/([a-z0-9-]+\.)*trademe\.co\.nz\//i.test(params.src) || !String(params.partition).startsWith('persist:tm-')) e.preventDefault();
+    // Embedded Facebook Marketplace (Marketplace page): its own partition, no preload, no other host.
+    const tmPage = /^https:\/\/([a-z0-9-]+\.)*trademe\.co\.nz\//i.test(params.src) && String(params.partition).startsWith('persist:tm-');
+    const fbPage = /^https:\/\/www\.facebook\.com\//i.test(params.src) && params.partition === 'persist:facebook';
+    if (!tmPage && !fbPage) e.preventDefault();
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Closing while AI photos are still generating loses them (and their cost), so ask first.
@@ -382,6 +387,7 @@ handle('relist:run', async ({ accountId, ids, meta = {} }) => {
     try {
       if (store.isArchived(id)) throw new Error('Archived: unarchive it to relist.');
       const r = await tm.api(acc, 'POST', '/v1/Selling/Relist.json', { ListingId: id });
+      if (r.Success) store.marketplaceMove(id, r.ListingId); // a Marketplace entry follows the new listing number
       results.push(r.Success ? { id, ok: true, newId: r.ListingId, url: tm.listingUrl(acc.env, r.ListingId) } : { id, ok: false, error: r.Description || 'Relist failed' });
     } catch (err) {
       results.push({ id, ok: false, error: err.message });
@@ -534,10 +540,10 @@ handle('listing:get', async ({ accountId, listingId }) => tm.api(account(account
 // Edit sends the whole form back: anything left out is reset, so `listing` is the fetched form with changes applied.
 // Import a listing (live, ended or unsold; one made outside the app or on Trade Me's older system)
 // so it can be listed again through the app. ref: a listing number or any Trade Me listing link.
-handle('listing:import', async ({ accountId, ref }) => {
+// Shared by listing:import and the Marketplace prepare step, so both read a listing the same way.
+async function importListing(acc, ref) {
   const id = (String(ref).match(/(?:listing\/|[?&]id=|auction-|^\s*)(\d{8,12})/i) || [])[1];
   if (!id) throw new Error('Paste a Trade Me listing number or link, e.g. 6217932906 or trademe.co.nz/a/listing/6217932906');
-  const acc = account(accountId);
   const d = await tm.api(acc, 'GET', `/v1/Listings/${id}.json?increment_view_count=false`).catch((e) => {
     throw new Error(/404/.test(e.message) ? `Listing #${id} wasn't found on Trade Me (it may be too old).` : e.message);
   });
@@ -559,7 +565,8 @@ handle('listing:import', async ({ accountId, ref }) => {
     attributes: (d.Attributes || []).filter((a) => a.Name && a.Value != null).map((a) => ({ name: a.Name, value: String(a.Value) })),
     photos,
   };
-});
+}
+handle('listing:import', ({ accountId, ref }) => importListing(account(accountId), ref));
 
 // Photos on a live listing. photos: in order, each { id } (an existing Trade Me photo) or
 // { base64 } (a new JPEG to upload). Re-reads the live form so nothing else changes.
@@ -1264,6 +1271,79 @@ handle('backup:import', async () => {
   schedulePoll();
   return { ...res, settings: store.publicSettings() };
 });
+// Facebook Marketplace. Tagline only prepares the listing and its photos; posting is done by the seller
+// (through Muse, or on Facebook's own page). Nothing here reads or writes Facebook's pages.
+const photoDir = (listingId) => path.join(app.getPath('userData'), 'marketplace-photos', String(+listingId));
+const mpId = (v) => {
+  const id = +v;
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("That listing number doesn't look right.");
+  return id;
+};
+handle('mp:prepare', async ({ accountId, listingId } = {}) => {
+  const L = await importListing(account(accountId), mpId(listingId));
+  const d = marketplace.draft({ title: L.title, body: L.body, price: L.buyNow || L.start, isNew: L.isNew, footer: store.load().marketplace?.footer });
+  return { ...d, photos: L.photos, hasKey: !!store.openaiKey() };
+});
+// Saves the listing's photos to a folder the seller can attach from: 1.jpg, 2.jpg... (max 10, https only).
+handle('mp:photos', async ({ listingId, photos = [] } = {}) => {
+  const id = mpId(listingId);
+  const urls = (photos || []).filter((u) => /^https:\/\//.test(u)).slice(0, 10);
+  if (!urls.length) throw new Error('This listing has no photos to save.');
+  const dir = photoDir(id);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [i, url] of urls.entries()) {
+    const { buffer, mime } = await sku.fetchImage(url);
+    const ext = /png/i.test(mime) ? 'png' : /webp/i.test(mime) ? 'webp' : 'jpg';
+    fs.writeFileSync(path.join(dir, `${i + 1}.${ext}`), buffer);
+  }
+  return { dir, count: urls.length };
+});
+handle('mp:openPhotos', async (listingId) => {
+  const dir = photoDir(mpId(listingId));
+  fs.mkdirSync(dir, { recursive: true });
+  const err = await shell.openPath(dir);
+  if (err) throw new Error(err);
+  return true;
+});
+handle('mp:rewrite', (payload) => marketplace.rewrite(payload));
+handle('mp:prompt', (payload) => marketplace.musePrompt(payload));
+// Saving an item. A change to posted, sold or removed goes to History.
+handle('mp:set', ({ listingId, patch = {} } = {}) => {
+  const id = mpId(listingId);
+  const before = store.load().marketplace?.items?.[String(id)];
+  const item = store.marketplaceSet(id, patch);
+  const action = { posted: 'mp-posted', sold: 'mp-sold', removed: 'mp-removed' }[patch.status];
+  const acc = action && patch.status !== before?.status ? store.getAccount(item.accountId) : null;
+  if (acc) logAction(acc, action, { listingId: id, title: item.title, price: item.salePrice || item.price, thumb: item.picture, detail: patch.status === 'sold' && item.salePrice ? `Sold on Facebook for ${item.salePrice}` : 'Facebook Marketplace' });
+  return item;
+});
+handle('mp:remove', (listingId) => {
+  store.marketplaceRemove(mpId(listingId));
+  return true;
+});
+// Each stored item for these accounts, with its state from what Trade Me shows. A failed lookup for an
+// account leaves that account's items with liveIds null (so they never claim to be sold).
+handle('mp:list', async (accountIds = []) => {
+  const all = Object.values(store.load().marketplace?.items || {});
+  const errors = [];
+  const items = [];
+  for (const accountId of accountIds) {
+    const mine = all.filter((i) => i.accountId === accountId);
+    if (!mine.length) continue;
+    let live = null, soldOut = null;
+    try {
+      live = (await liveFor(accountId)).map((l) => l.listingId);
+      soldOut = (await soldList([accountId])).filter((s) => s.soldOut).map((s) => s.listingId);
+    } catch (err) {
+      live = soldOut = null;
+      errors.push({ accountId, error: err.message });
+    }
+    for (const item of mine) items.push({ ...item, state: marketplace.statusOf(item, { liveIds: live, soldOutIds: soldOut }) });
+  }
+  return { items, errors };
+});
+
 handle('app:openData', () => shell.openPath(app.getPath('userData')));
 handle('history:clear', () => (store.clearHistory(), store.publicSettings()));
 
@@ -1273,6 +1353,11 @@ app.whenReady().then(() => {
   createWindow();
   applyLoginItem();
   schedulePoll(15000);
+  // The Facebook Marketplace webview: no permissions (camera, location, notifications...) and the
+  // Electron part of the user agent removed, as for the Gmail sign-in.
+  const fb = session.fromPartition('persist:facebook');
+  fb.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  fb.setUserAgent(fb.getUserAgent().replace(/\s*Electron\/\S+/, ''));
 });
 app.on('window-all-closed', () => app.quit());
 // macOS: clicking the Dock icon with no window open brings the window back.

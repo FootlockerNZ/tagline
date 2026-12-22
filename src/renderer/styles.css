@@ -596,3 +596,26 @@ input.trace-off, input.trace-off:focus { border-color: var(--red); box-shadow: 0
 .an-srow > img, .an-srow > .rl-noimg { width: 44px; height: 44px; border-radius: 10px; object-fit: contain; background: #fff; }
 .an-srow s { font-size: 11.5px; }
 @media (max-width: 1100px) { .an-grid { grid-template-columns: 1fr; } }
+
+/* Facebook Marketplace */
+.mp-table .sold-row { grid-template-columns: 52px minmax(0, 1fr) 90px minmax(0, 1.1fr) auto; }
+.mp-row-muted { opacity: .55; }
+.mp-state { font-size: 13px; }
+.mp-state.red { color: var(--red); font-weight: 600; }
+.mp-state.sand { color: var(--sand); }
+.mp-state.green { color: var(--green); }
+.mp-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.mp-tag { margin-left: 6px; background: #3d7bff26; color: #8fb3ff; }
+.mp-photos { display: flex; gap: 6px; overflow-x: auto; margin: 14px 0; }
+.mp-photos img { width: 72px; height: 72px; object-fit: contain; background: #fff; border-radius: 8px; flex-shrink: 0; }
+.mp-fields { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.mp-field { display: flex; gap: 8px; align-items: flex-end; }
+.mp-field .f { flex: 1; min-width: 0; }
+.mp-panel { background: var(--panel-2); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+.mp-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.mp-copy { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.mp-copy > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mp-copy small { color: var(--muted); font-size: 12px; }
+.mp-text { white-space: pre-wrap; margin: 0; font: inherit; font-size: 13px; max-height: 140px; overflow: auto; }
+.mp-steps { padding-left: 20px; line-height: 1.7; }
+.mp-prompt { width: 100%; min-height: 120px; margin-bottom: 10px; }
