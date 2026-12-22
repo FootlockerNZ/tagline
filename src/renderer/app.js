@@ -3539,7 +3539,7 @@ async function mpAction(a, id) {
     if (a === 'sold') return mpSoldFlow(item);
     if (a === 'withdraw') {
       const live = (LIVE.items || []).find((i) => i.listingId === id) || {};
-      return void withdrawListing({ ...live, accountId: item.accountId, listingId: id, title: item.title, picture: item.picture, nickname: mpNick(item.accountId), price: item.price }, { sold: true, price: item.salePrice || '' });
+      return void withdrawListing({ ...live, accountId: item.accountId, listingId: id, title: item.title, picture: item.picture, nickname: mpNick(item.accountId), price: item.price, quantity: item.quantity }, { sold: true, price: item.salePrice || '' });
     }
   } catch (err) {
     toast(err.message, 4000);
@@ -3567,7 +3567,7 @@ function mpSoldFlow(item) {
     }
     const live = (LIVE.items || []).find((i) => i.listingId === item.listingId) || {};
     closeModal();
-    withdrawListing({ ...live, accountId: item.accountId, listingId: item.listingId, title: item.title, picture: item.picture, nickname: mpNick(item.accountId), price: item.price }, { sold: true, price: price || '' });
+    withdrawListing({ ...live, accountId: item.accountId, listingId: item.listingId, title: item.title, picture: item.picture, nickname: mpNick(item.accountId), price: item.price, quantity: item.quantity }, { sold: true, price: price || '' });
   };
 }
 
@@ -3627,10 +3627,11 @@ async function postToMarketplace(item) {
 
   if (d.hasKey) {
     let before = null;
-    $('#mpRewrite', card).onclick = (e) =>
-      run(e.currentTarget, async () => {
+    const rw = $('#mpRewrite', card);
+    rw.onclick = () =>
+      run(rw, async () => {
         const cur = v();
-        e.currentTarget.textContent = 'Rewriting…';
+        rw.textContent = 'Rewriting…';
         try {
           const r = await api.mpRewrite(cur);
           before = { title: cur.title, description: cur.description };
@@ -3640,8 +3641,8 @@ async function postToMarketplace(item) {
           $('#mpDesc').value = footer && !r.description.includes(footer) ? `${r.description}\n\n${footer}` : r.description;
           $('#mpUndo', card).classList.remove('hidden');
         } finally {
-          e.currentTarget.textContent = '✨ Rewrite';
-          e.currentTarget.disabled = false;
+          rw.textContent = '✨ Rewrite';
+          rw.disabled = false;
         }
       });
     $('#mpUndo', card).onclick = () => {
@@ -3773,7 +3774,7 @@ function mpCardHtml() {
   return `
     <div class="card">
       <h2>Facebook Marketplace</h2>
-      <p class="hint">On Live, use ⋯ on a listing and choose Post to Marketplace. <b>Sell with Muse</b> copies a ready instruction and opens Muse, which posts it through your Facebook. <b>Post it myself</b> opens Facebook here with the fields to copy. Tagline keeps both sites in step, so an item comes down on the other once it sells.</p>
+      <p class="hint">On Live, use ⋯ on a listing and choose Post to Marketplace. <b>Sell with Muse</b> copies a ready instruction and opens Muse, which posts it through your Facebook. <b>Post it myself</b> opens Facebook here with the fields to copy. The Marketplace page then tells you when something sold on one site and needs to come down from the other.</p>
       <label class="f">Added under every Marketplace description<textarea id="mpFooter" rows="3" maxlength="1000" placeholder="e.g. Pickup Mt Wellington, Auckland. Cash or bank transfer.">${esc(S.marketplace?.footer || '')}</textarea></label>
       <p class="hint">Only the Marketplace copy gets this. Your Trade Me description stays as it is.</p>
     </div>`;

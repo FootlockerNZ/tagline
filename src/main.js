@@ -1312,6 +1312,8 @@ handle('mp:prompt', (payload) => marketplace.musePrompt(payload));
 handle('mp:set', ({ listingId, patch = {} } = {}) => {
   const id = mpId(listingId);
   const before = store.load().marketplace?.items?.[String(id)];
+  // Preparing again must not undo "posted", or a Trade Me sale would no longer flag it to take down.
+  if (patch.status === 'prepared' && before?.status === 'posted') patch = { ...patch, status: 'posted' };
   const item = store.marketplaceSet(id, patch);
   const action = { posted: 'mp-posted', sold: 'mp-sold', removed: 'mp-removed' }[patch.status];
   const acc = action && patch.status !== before?.status ? store.getAccount(item.accountId) : null;
@@ -1332,14 +1334,17 @@ handle('mp:list', async (accountIds = []) => {
     const mine = all.filter((i) => i.accountId === accountId);
     if (!mine.length) continue;
     let live = null, soldOut = null;
+    const left = new Map(); // how many are still for sale, for the withdraw warning
     try {
-      live = (await liveFor(accountId)).map((l) => l.listingId);
+      const list = await liveFor(accountId);
+      for (const l of list) left.set(+l.listingId, l.remaining ?? l.quantity ?? 1);
+      live = list.map((l) => l.listingId);
       soldOut = (await soldList([accountId])).filter((s) => s.soldOut).map((s) => s.listingId);
     } catch (err) {
       live = soldOut = null;
       errors.push({ accountId, error: err.message });
     }
-    for (const item of mine) items.push({ ...item, state: marketplace.statusOf(item, { liveIds: live, soldOutIds: soldOut }) });
+    for (const item of mine) items.push({ ...item, quantity: left.get(+item.listingId) ?? null, state: marketplace.statusOf(item, { liveIds: live, soldOutIds: soldOut }) });
   }
   return { items, errors };
 });

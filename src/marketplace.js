@@ -5,7 +5,9 @@
 const MP_TITLE_MAX = 100;
 const REWRITE_MODEL = 'gpt-5-mini';
 
-// Lines that only describe Trade Me mechanics (Afterpay, Ping, Buy Now...). Anything else is kept.
+// Lines that only describe Trade Me mechanics (Afterpay, Ping, Buy Now...). Anything else is kept, and so are
+// long lines: a whole description written as one paragraph may mention Afterpay once.
+const TM_LINE_MAX = 140;
 const TM_LINE = /afterpay|\bping\b|buy now|trade ?me|watchlist|feedback/i;
 
 // Trade Me description → Marketplace text: drop the mechanics lines, tidy blank runs.
@@ -13,7 +15,7 @@ function cleanBody(text) {
   return String(text || '')
     .replace(/\r/g, '')
     .split('\n')
-    .filter((line) => !TM_LINE.test(line))
+    .filter((line) => line.length > TM_LINE_MAX || !TM_LINE.test(line))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

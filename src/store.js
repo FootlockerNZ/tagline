@@ -388,12 +388,13 @@ function marketplaceRemove(listingId) {
   delete items[String(listingId)];
   save({ ...s, marketplace: { footer: s.marketplace?.footer || '', items } });
 }
-// After a Trade Me relist the listing has a new number: the entry follows it.
+// After a Trade Me relist the listing has a new number: the entry follows it. Finished entries (sold or taken
+// down on Facebook) stay with the old number, or the relisted item would look like it had already sold.
 function marketplaceMove(oldId, newId) {
   const s = load();
   const items = { ...(s.marketplace?.items || {}) };
   const entry = items[String(oldId)];
-  if (!entry || !newId) return;
+  if (!entry || !newId || !['prepared', 'posted'].includes(entry.status)) return;
   delete items[String(oldId)];
   items[String(newId)] = { ...entry, listingId: +newId };
   save({ ...s, marketplace: { footer: s.marketplace?.footer || '', items } });

@@ -5,7 +5,7 @@ const store = require('./store');
 const WEBHOOK_RE = /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+/;
 const isWebhook = (u) => WEBHOOK_RE.test(String(u || '').trim());
 
-const COLORS = { listed: 0x57f287, sale: 0xfee75c, question: 0x5865f2, price: 0xeb459e, edited: 0x5865f2, withdrawn: 0xed4245, 'sold-elsewhere': 0xfee75c, relisted: 0x57f287, 'relist-failed': 0xed4245, answered: 0x5865f2, feedback: 0x57f287 };
+const COLORS = { listed: 0x57f287, sale: 0xfee75c, question: 0x5865f2, price: 0xeb459e, edited: 0x5865f2, withdrawn: 0xed4245, 'sold-elsewhere': 0xfee75c, 'mp-posted': 0x57f287, 'mp-sold': 0xfee75c, relisted: 0x57f287, 'relist-failed': 0xed4245, answered: 0x5865f2, feedback: 0x57f287 };
 const TITLES = {
   listed: 'New listing',
   edited: 'Listing edited',
@@ -18,6 +18,9 @@ const TITLES = {
   unarchived: 'Unarchived',
   answered: 'Question answered',
   feedback: 'Feedback left',
+  'mp-posted': 'Posted on Marketplace',
+  'mp-sold': 'Sold on Facebook',
+  'mp-removed': 'Taken down on Facebook',
   'account-added': 'Account added',
   'account-removed': 'Account removed',
 };

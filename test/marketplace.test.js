@@ -87,3 +87,8 @@ test('statusOf accepts Sets and string ids', () => {
 test('statusOf with no item is null', () => {
   assert.equal(mp.statusOf(null, { liveIds: [] }), null);
 });
+
+test('cleanBody keeps a long paragraph that mentions Afterpay', () => {
+  const body = `${'Worn twice, small scuff on the left toe. '.repeat(5)}Afterpay available.`;
+  assert.strictEqual(cleanBody(body), body);
+});
