@@ -31,7 +31,8 @@ Your Trade Me API keys, accounts and tokens are stored on your own computer only
    click **More info → Run anyway**.
 3. Tagline installs and opens. It is in the Start menu from then on.
 
-**Updates:** open **Settings → Updates → Check for updates**, then **Download** and **Restart to install**.
+**Updates:** open **Settings → Updates → Check for updates**, then **Download**. Tagline
+restarts by itself on the new version. (If you're part-way through a listing, it waits for you to click **Restart to install**.)
 
 ## Install on Mac
 
@@ -49,8 +50,9 @@ Your Trade Me API keys, accounts and tokens are stored on your own computer only
      xattr -cr /Applications/Tagline.app
      ```
 
-**Updates:** **Settings → Updates** tells you when a new version is out. Download the new `.dmg` and
-drag it into Applications to replace the old app. Your settings are kept.
+**Updates:** same as Windows: **Settings → Updates → Check for updates**, then **Download**. Tagline has to be in
+Applications for this; if it can't replace itself, **Download** opens the releases page so you can install the new `.dmg` by hand.
+Versions up to 1.7.0 can't update themselves on a Mac, so install the next one by hand once. Your settings are kept.
 
 ---
 

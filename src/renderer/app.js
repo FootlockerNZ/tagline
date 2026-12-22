@@ -5114,6 +5114,9 @@ function gmailCardHtml() {
     </div>`;
 }
 
+// Things only kept in memory, which restarting to install an update would lose or cut short.
+const unfinishedWork = () => !!(F && (F.query || F.name || F.images.length)) || Object.values(Q.drafts).some((t) => t?.trim()) || R.running || LIVE.running;
+
 function renderSettings() {
   const c = S.consumer[S.env];
   const fb = S.feedback || {};
@@ -5655,16 +5658,23 @@ function renderSettings() {
       go.textContent = `Download ${r.latest}`;
       go.classList.remove('hidden');
       if (r.manual) {
-        st.textContent += ' On Mac, download the new .dmg and drag Tagline into Applications to replace the old one.';
+        st.textContent += " Tagline can't replace itself from where it is now, so download the new .dmg and drag Tagline into Applications.";
         go.onclick = () => api.openExternal(r.url);
         return;
       }
       go.onclick = async () => {
         go.disabled = true;
         go.textContent = 'Downloading… 0%';
-        api.onUpdateProgress((p) => (go.textContent = p >= 100 ? 'Restarting…' : `Downloading… ${p}%`));
+        api.onUpdateProgress((p) => (go.textContent = p >= 100 ? 'Installing…' : `Downloading… ${p}%`));
         try {
           await api.downloadUpdate();
+          // You've moved on from this page while it downloaded: don't restart under you.
+          if (!go.isConnected) return toast(`Tagline ${r.latest} is ready. It installs when you next close Tagline.`, 8000);
+          if (!unfinishedWork()) {
+            go.textContent = 'Restarting…';
+            return await api.installUpdate();
+          }
+          st.textContent = `Version ${r.latest} is ready. You have unfinished work that a restart would clear, so restart when you're done.`;
           go.textContent = 'Restart to install';
           go.disabled = false;
           go.onclick = () => api.installUpdate();

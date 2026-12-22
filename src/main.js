@@ -29,6 +29,7 @@ const mailer = require('./mailer');
 const aiphoto = require('./aiphoto');
 const titlematch = require('./titlematch');
 const marketplace = require('./marketplace');
+const macupdate = require('./macupdate');
 const { labelHtml } = require('./label');
 
 // Everything logged to History also goes to Discord (when a webhook is set and Activity is on).
@@ -75,7 +76,10 @@ function createWindow() {
       message: `${aiRunning} AI photo${aiRunning > 1 ? 's are' : ' is'} still being made.`,
       detail: "Closing now stops them; they'll show as interrupted next time so you can try again. Finished photos waiting for review are kept.",
     });
-    if (r === 0) e.preventDefault();
+    if (r === 0) {
+      e.preventDefault();
+      restartForUpdate = false; // the update still goes in when Tagline is next closed
+    }
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\//.test(url)) shell.openExternal(url);
@@ -110,11 +114,30 @@ const getUpdater = () => {
   if (updater || !app.isPackaged) return updater;
   updater = require('electron-updater').autoUpdater;
   updater.autoDownload = false;
-  updater.autoInstallOnAppQuit = true;
+  updater.autoInstallOnAppQuit = !isMac; // on a Mac this would start Apple's updater, which refuses unsigned apps
   updater.on('download-progress', (p) => win?.webContents.send('update-progress', Math.round(p.percent)));
-  updater.on('update-downloaded', () => win?.webContents.send('update-progress', 100));
+  updater.on('update-downloaded', (info) => {
+    macZip = info.downloadedFile;
+    win?.webContents.send('update-progress', 100);
+  });
   return updater;
 };
+// Mac: the new version is unpacked beside the app once downloaded, then swapped in as Tagline quits.
+const isMac = process.platform === 'darwin';
+const macBundle = macupdate.bundleOf(app.getPath('exe'));
+let macZip = '';
+let macStaged = null;
+let restartForUpdate = false;
+app.on('will-quit', () => {
+  if (!macStaged) return;
+  try {
+    macupdate.swap(macStaged);
+  } catch (err) {
+    console.error('Update install error:', err);
+    dialog.showErrorBox("Tagline couldn't update", `Your current version is unchanged. You can download the new one from ${RELEASES_URL}`);
+  }
+  if (restartForUpdate) app.relaunch();
+});
 // electron-updater's errors are raw HTTP dumps; turn the usual ones into something a person can act on.
 // The original is still logged for debugging.
 const RELEASES_URL = 'https://github.com/FootlockerNZ/tagline/releases/latest';
@@ -144,8 +167,8 @@ handle('update:check', async () => {
     current: app.getVersion(),
     latest,
     available: !!latest && r.isUpdateAvailable !== false && latest !== app.getVersion(),
-    // macOS only installs updates for Apple-signed apps; until then, download the new .dmg by hand.
-    manual: process.platform === 'darwin',
+    // This copy can't be replaced where it is (see canReplace), so the new .dmg has to be installed by hand.
+    manual: isMac && !macupdate.canReplace(macBundle),
     url: RELEASES_URL,
   };
 });
@@ -155,9 +178,21 @@ handle('update:download', async () => {
     .catch((e) => {
       throw friendlyUpdateError(e);
     });
+  if (isMac) {
+    if (macStaged) macupdate.discard(macStaged);
+    macStaged = null;
+    macStaged = await macupdate.stage(macZip, macBundle, path.basename(app.getPath('exe'))).catch((e) => {
+      console.error('Update unpack error:', e);
+      throw new Error("The update downloaded but couldn't be unpacked. Check you have at least 1 GB free and try again.");
+    });
+  }
   return true;
 });
-handle('update:install', () => setImmediate(() => getUpdater().quitAndInstall()));
+handle('update:install', () => {
+  if (!isMac) return setImmediate(() => getUpdater().quitAndInstall());
+  restartForUpdate = true;
+  setImmediate(() => app.quit());
+});
 handle('app:version', () => app.getVersion());
 
 handle('settings:get', () => store.publicSettings());
@@ -1356,6 +1391,7 @@ app.whenReady().then(() => {
   // Run from source (npm start), the Dock shows Electron's icon unless we set ours.
   if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(path.join(__dirname, '..', 'build', 'icon.png'));
   createWindow();
+  if (isMac && app.isPackaged) macupdate.cleanup(macBundle);
   applyLoginItem();
   schedulePoll(15000);
   // The Facebook Marketplace webview: no permissions (camera, location, notifications...) and the
